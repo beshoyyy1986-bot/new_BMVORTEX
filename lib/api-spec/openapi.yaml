@@ -1,0 +1,299 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: Meta Business Tools API
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: meta
+    description: Meta / Facebook Business Manager operations
+  - name: email
+    description: Temporary email operations
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns server health status
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /meta/temp-email/create:
+    post:
+      operationId: createTempEmail
+      tags: [email]
+      summary: Create a temporary email account via mail.tm
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TempEmailAccount"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /meta/temp-email/messages:
+    get:
+      operationId: getTempEmailMessages
+      tags: [email]
+      summary: Get inbox messages for a temp email
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Messages
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TempEmailMessageList"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /meta/temp-email/invite-link:
+    get:
+      operationId: extractInviteLink
+      tags: [email]
+      summary: Extract Meta Business invite acceptance link from inbox
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: messageId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteLinkResult"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /meta/send-invite:
+    post:
+      operationId: sendInvite
+      tags: [meta]
+      summary: Send a Meta Business Manager email invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InviteRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionResult"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /meta/grant-permissions:
+    post:
+      operationId: grantPermissions
+      tags: [meta]
+      summary: Grant all admin permissions to a Business User
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PermissionsRequest"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionResult"
+        "400":
+          description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    TempEmailAccount:
+      type: object
+      properties:
+        email:
+          type: string
+        token:
+          type: string
+        id:
+          type: string
+      required:
+        - email
+        - token
+        - id
+
+    TempEmailMessage:
+      type: object
+      properties:
+        id:
+          type: string
+        from:
+          type: string
+        subject:
+          type: string
+        intro:
+          type: string
+        createdAt:
+          type: string
+      required:
+        - id
+        - from
+        - subject
+        - intro
+        - createdAt
+
+    TempEmailMessageList:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/TempEmailMessage"
+      required:
+        - messages
+
+    InviteLinkResult:
+      type: object
+      properties:
+        found:
+          type: boolean
+        link:
+          type: ["string", "null"]
+        messageId:
+          type: ["string", "null"]
+        subject:
+          type: ["string", "null"]
+      required:
+        - found
+
+    InviteRequest:
+      type: object
+      properties:
+        cookies:
+          type: string
+        businessId:
+          type: string
+        email:
+          type: string
+        assetId:
+          type: ["string", "null"]
+        actorId:
+          type: ["string", "null"]
+      required:
+        - cookies
+        - businessId
+        - email
+
+    PermissionsRequest:
+      type: object
+      properties:
+        cookies:
+          type: string
+        businessId:
+          type: string
+        userId:
+          type: string
+      required:
+        - cookies
+        - businessId
+        - userId
+
+    ActionResult:
+      type: object
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        raw:
+          type: ["string", "null"]
+      required:
+        - success
+        - message
