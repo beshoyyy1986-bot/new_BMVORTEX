@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "rea
 import ReactDOM from "react-dom";
 import PropTypes from "prop-types";
 import { AnimatePresence, motion } from "framer-motion";
-import { supabase } from "./lib/supabaseClient";
+import { supabase } from "./lib/supabaseClient.js";
 import { ALL_TOOL_TYPES } from "./lib/tools.js";
 import { useLang } from "./i18n.jsx";
 import PasswordInput from "./components/PasswordInput.jsx";

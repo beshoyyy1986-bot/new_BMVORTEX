@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { supabase } from "../lib/supabaseClient";
+import { supabase } from "../lib/supabaseClient.js";
 
 // ── Footer mascot ─────────────────────────────────────────────────────────────
 // A fixed, floating mascot pinned to any corner of every page. Its visibility,
