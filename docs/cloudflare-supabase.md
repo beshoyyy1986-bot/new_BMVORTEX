@@ -18,6 +18,6 @@ Do not commit either key. Supabase RLS is enabled on the application tables, and
 ## Cloudflare Pages build
 
 - Root directory: `/`
-- Build command: `pnpm run build`
-- Build output directory: `dist`
+- Build command: `pnpm run build:cloudflare`
+- Build output directory: `artifacts/vortex/dist/public`
 - Package manager: `pnpm@9.10.0` (also pinned in the root `package.json`)
