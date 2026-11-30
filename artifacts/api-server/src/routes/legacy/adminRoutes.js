@@ -25,10 +25,10 @@ const PLAN_DEFAULTS = {
 
 function getAdminClient() {
   const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const key = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) {
     throw new Error(
-      '[VORTEX] Missing server env vars: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set.'
+      '[VORTEX] Missing server env vars: SUPABASE_URL and SUPABASE_SECRET_KEY must be set.'
     );
   }
   return createClient(url, key, {
@@ -47,7 +47,7 @@ async function requireAdmin(req, res, next) {
   }
 
   const url = process.env.SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const serviceKey = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) {
     return res.status(503).json({ ok: false, error: 'Admin API not configured (missing env vars)' });
   }
