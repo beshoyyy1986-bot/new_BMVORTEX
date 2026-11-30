@@ -6,6 +6,7 @@ import { supabase } from "./lib/supabaseClient.js";
 import { ALL_TOOL_TYPES } from "./lib/tools.js";
 import { useLang } from "./i18n.jsx";
 import PasswordInput from "./components/PasswordInput.jsx";
+import TurnstileWidget from "./components/TurnstileWidget.jsx";
 
 // ── Lazy-loaded tool modals (code-split into separate chunks) ─────
 const ProxyToolsModal      = lazy(() => import("./components/ProxyToolsModal.jsx"));
@@ -388,6 +389,7 @@ export default function SecureDashboardApp() {
     password: "",
   });
   const [signupForm, setSignupForm] = useState({ email: "", password: "", confirmPassword: "" });
+  const [turnstileToken, setTurnstileToken] = useState("");
   const [authFieldError, setAuthFieldError] = useState("");
   const [ticketForm, setTicketForm] = useState({ subject: "", message: "", priority: "normal" });
   const [pathname, setPathname]   = useState(window.location.pathname);
@@ -574,10 +576,16 @@ export default function SecureDashboardApp() {
     setAuthFieldError("");
     try {
       ensureSupabase();
+      if (!turnstileToken) return setAuthFieldError("Please complete the security verification and try again.");
+      const authAction = authMode === "login" ? "login" : "signup";
       if (authMode === "login") {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: loginForm.email.trim(), password: loginForm.password,
+        const gateResponse = await fetch("/auth-gate", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: authAction, email: loginForm.email.trim(), password: loginForm.password, turnstileToken }),
         });
+        const gateBody = await gateResponse.json();
+        if (!gateResponse.ok) throw new Error(gateBody.error_description || gateBody.msg || gateBody.error || "Authentication failed.");
+        const { data, error } = await supabase.auth.setSession(gateBody);
         if (error) throw error;
 
         const { data: profile } = await supabase
@@ -627,13 +635,14 @@ export default function SecureDashboardApp() {
       } else {
         if (signupForm.password.length < 8) return setAuthFieldError(t("err_pwd_short"));
         if (signupForm.password !== signupForm.confirmPassword) return setAuthFieldError(t("err_pwd_match"));
-        const { data, error } = await supabase.auth.signUp({
-          email: signupForm.email.trim(), password: signupForm.password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/`,
-          },
+        const gateResponse = await fetch("/auth-gate", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: authAction, email: signupForm.email.trim(), password: signupForm.password, turnstileToken }),
         });
-        if (error) throw error;
+        const gateBody = await gateResponse.json();
+        if (!gateResponse.ok) throw new Error(gateBody.error_description || gateBody.msg || gateBody.error || "Authentication failed.");
+        const data = gateBody;
+        if (data.access_token && data.refresh_token) await supabase.auth.setSession(data);
         // When email confirmation is enabled, signUp returns a user but NO
         // active session. Writing to `profiles` now would run unauthenticated
         // and be rejected by RLS (that was the source of "Auth Error: {}").
@@ -838,6 +847,12 @@ export default function SecureDashboardApp() {
               </button>
             </div>
           )}
+
+          <TurnstileWidget
+            action={isLogin ? "login" : "signup"}
+            onToken={setTurnstileToken}
+            onError={setAuthFieldError}
+          />
 
           <div className="flex flex-wrap gap-3">
             <button type="submit" className="rounded-xl bg-blue-500 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-600">
