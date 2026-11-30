@@ -21,3 +21,8 @@ timeoutMs = 20000
 
 [objectStorage]
 defaultBucketID = "replit-objstore-734bf06d-025f-437f-9fb5-a9882dbce520"
+
+[userenv]
+
+[userenv.shared]
+VITE_SUPABASE_URL = "https://kzxsszdvhwoaasetauhj.supabase.co"
