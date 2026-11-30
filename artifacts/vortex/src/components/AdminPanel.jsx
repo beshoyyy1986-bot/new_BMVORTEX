@@ -89,8 +89,9 @@ async function parseResponse(r) {
   return d;
 }
 
-// Every /api/admin route is guarded by requireAdmin on the server, which needs
-// the caller's Supabase JWT. Without this header the whole panel 401s.
+// The admin API runs as a Supabase Edge Function because Cloudflare Pages is
+// serving the frontend as static files. Keep the JWT in the request header;
+// the service-role key never reaches this bundle.
 async function authHeaders(extra = {}) {
   const { data: { session } } = await supabase.auth.getSession();
   const token = session?.access_token;
@@ -98,27 +99,32 @@ async function authHeaders(extra = {}) {
   return { ...extra, Authorization: `Bearer ${token}` };
 }
 
+const ADMIN_API_BASE = (
+  import.meta.env.VITE_ADMIN_API_BASE ||
+  'https://kzxsszdvhwoaasetauhj.supabase.co/functions/v1/admin-api'
+).replace(/\/$/, '');
+
 const api = {
   async get(path) {
-    return parseResponse(await fetch(`/api/admin${path}`, {
+    return parseResponse(await fetch(`${ADMIN_API_BASE}${path}`, {
       headers: await authHeaders(),
     }));
   },
   async patch(path, body) {
-    return parseResponse(await fetch(`/api/admin${path}`, {
+    return parseResponse(await fetch(`${ADMIN_API_BASE}${path}`, {
       method: 'PATCH',
       headers: await authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
     }));
   },
   async del(path) {
-    return parseResponse(await fetch(`/api/admin${path}`, {
+    return parseResponse(await fetch(`${ADMIN_API_BASE}${path}`, {
       method: 'DELETE',
       headers: await authHeaders(),
     }));
   },
   async post(path, body) {
-    return parseResponse(await fetch(`/api/admin${path}`, {
+    return parseResponse(await fetch(`${ADMIN_API_BASE}${path}`, {
       method: 'POST',
       headers: await authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
