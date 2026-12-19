@@ -147,7 +147,7 @@ function SettingsSection({ showToast }) {
       </div>
       <div className="mt-3">
         <label className="mb-1 block text-[11px] font-bold text-slate-500">Watchdog URL (لإيقاف الجلسات المنتهية تلقائياً حتى لو اليوزر قفل الصفحة)</label>
-        <input type="text" placeholder="https://<project>.supabase.co/functions/v1/smart-browser"
+        <input type="text" placeholder="https://<project>.supabase.co/functions/v1/smart-browser/sweep"
           value={s.watchdog_url ?? ''} onChange={(e) => setS({ ...s, watchdog_url: e.target.value })} className={inputCls} />
         <p className="mt-1 text-[10px] text-slate-600">
           بعد ما تحفظ، شغّل جوب pg_cron الموضحة في docs/smart-browser-setup.md لاستخدام هذا الرابط.

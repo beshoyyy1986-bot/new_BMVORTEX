@@ -89,7 +89,8 @@ and records usage every minute. For a server-side hard stop that works even
 when the user closed the page:
 
 1. Fill **Watchdog URL** in Global Settings
-   (`https://<project-ref>.supabase.co/functions/v1/smart-browser`) and save.
+   (`https://<project-ref>.supabase.co/functions/v1/smart-browser/sweep` —
+   note the trailing `/sweep` route) and save.
 2. Run once in the SQL editor:
 
 ```sql

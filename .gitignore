@@ -47,3 +47,6 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Supabase CLI local state (link metadata)
+supabase/.temp/
