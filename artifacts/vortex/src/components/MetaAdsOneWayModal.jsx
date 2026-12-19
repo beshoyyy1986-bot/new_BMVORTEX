@@ -233,7 +233,7 @@ export default function MetaAdsOneWayModal({ onClose }) {
     <div
       className="flex min-h-0 w-full flex-1 flex-col"
       dir="rtl"
-      style={{ background: C.bg, fontFamily: "'Tajawal','Segoe UI',sans-serif", fontSize: 13 }}
+      style={{ background: 'transparent', fontFamily: "'Tajawal','Segoe UI',sans-serif", fontSize: 13 }}
     >
       <style>{`@keyframes spin{to{transform:rotate(360deg)}} @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}`}</style>
 

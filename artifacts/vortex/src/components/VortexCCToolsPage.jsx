@@ -434,7 +434,7 @@ export default function VortexCCToolsPage({ onClose }) {
   const [tab, setTab] = useState("bin");
 
   return (
-    <div className="flex min-h-0 w-full flex-1 flex-col bg-[#0a0c10] text-white">
+    <div className="flex min-h-0 w-full flex-1 flex-col bg-transparent text-white">
 
       {/* ── Header (logo + nav + tabs all in one bar) ── */}
       <header className="flex items-center gap-3 border-b border-white/8 bg-[#111318] px-5 shadow-sm"

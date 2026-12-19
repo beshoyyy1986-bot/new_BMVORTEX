@@ -590,7 +590,7 @@ export default function MiniMeta2Modal({ onClose }) {
   /* ── render ── */
   return (
     <div
-      className="flex min-h-0 w-full flex-1 flex-col bg-[#0a0c10]"
+      className="flex min-h-0 w-full flex-1 flex-col bg-transparent"
       dir={isAr ? "rtl" : "ltr"}
     >
       {/* Header */}

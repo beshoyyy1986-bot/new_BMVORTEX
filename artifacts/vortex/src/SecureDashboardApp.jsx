@@ -297,7 +297,7 @@ ProfileDropdown.propTypes = {
 function AuthPageShell({ title, subtitle, children, isDark }) {
   return (
     <div className={`flex min-h-screen flex-col items-center justify-center gap-7 p-6 ${
-      isDark ? "bg-[#0a0c10]" : "vx-light bg-[#eef1f6]"
+      isDark ? "bg-transparent" : "vx-light bg-[#eef1f6]"
     }`}>
       {/* A clear step between page title and supporting line: the title is
           the only 30px element on screen, the subtitle is muted body text. */}
@@ -366,7 +366,7 @@ function ToolPage({ children }) {
   return (
     <div className="min-h-screen w-full bg-[#07090d] px-3 py-4 sm:px-6 sm:py-6">
       <div className="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-[1180px] flex-col overflow-hidden
-                      rounded-2xl border border-white/15 bg-[#0a0c10]
+                      rounded-2xl border border-white/15 bg-transparent
                       shadow-[0_10px_40px_-12px_rgba(0,0,0,0.9)] sm:min-h-[calc(100vh-3rem)]">
         <Suspense fallback={<ChunkFallback />}>{children}</Suspense>
       </div>
@@ -1097,7 +1097,7 @@ export default function SecureDashboardApp() {
       );
     }
     return (
-      <div className="min-h-screen w-full overflow-auto bg-[#0a0c10] p-4">
+      <div className="min-h-screen w-full overflow-auto bg-transparent p-4">
         <Suspense fallback={<ChunkFallback />}>
           <AdminPanel onClose={() => navigateTo("/")} isOwner={userInfo.role === "owner"} />
         </Suspense>
@@ -1116,13 +1116,13 @@ export default function SecureDashboardApp() {
           rather than as one continuous flat field. */}
       <div className={`relative mx-auto min-h-screen w-full max-w-[1600px] border-x ${
         isDark
-          ? "border-white/15 bg-[#12151c] shadow-[0_0_80px_rgba(0,0,0,0.7)]"
+          ? "border-white/15 bg-[#12151c]/78 shadow-[0_0_80px_rgba(0,0,0,0.7)]"
           : "border-slate-300 bg-white shadow-[0_0_60px_rgba(15,23,42,0.12)]"
       }`}>
 
         {/* Background gradient */}
         <div className={`pointer-events-none absolute inset-0 ${
-          isDark ? "bg-[radial-gradient(circle_at_20%_10%,rgba(92,155,255,0.07),transparent_32%),linear-gradient(135deg,#1a1f2a,#0d1016_55%,#141922)]"
+          isDark ? "bg-[radial-gradient(circle_at_20%_10%,rgba(92,155,255,0.07),transparent_32%),linear-gradient(135deg,rgba(26,31,42,0.42),rgba(13,16,22,0.28)_55%,rgba(20,25,34,0.38))]"
                  : "bg-[radial-gradient(circle_at_20%_10%,rgba(59,130,246,0.06),transparent_30%),linear-gradient(135deg,#ffffff,#f4f7fb_55%,#eaeff6)]"
         }`} />
 
@@ -1158,7 +1158,7 @@ export default function SecureDashboardApp() {
                     {t("siteTagline")}
                   </span>
                 </div>
-                <p className={`text-[11px] font-semibold ${cls.subtext}`}>{t("control")}</p>
+                <p className={`text-[11px] font-semibold ${cls.subtext}`}>{t("control")} · {t("card_hint")}</p>
               </div>
             </div>
 
@@ -1261,10 +1261,9 @@ export default function SecureDashboardApp() {
           <div className="mb-4 flex items-end justify-between gap-4 border-b pb-3"
             style={{ borderColor: isDark ? "rgba(160,175,200,0.20)" : "rgba(15,23,42,0.13)" }}>
             <div>
-              <h2 className={`text-lg font-black tracking-tight ${isDark ? "text-white" : "text-slate-900"}`}>
+              <h2 className={`text-sm font-black tracking-tight ${isDark ? "text-white" : "text-slate-900"}`}>
                 {t("control")}
               </h2>
-              <p className={`mt-0.5 text-xs ${cls.subtext}`}>{t("card_hint")}</p>
             </div>
             <span className={`hidden shrink-0 rounded-full border px-3 py-1 text-xs font-bold sm:inline-block ${
               isDark ? "border-white/20 bg-white/10 text-slate-200" : "border-slate-300 bg-slate-100 text-slate-600"
