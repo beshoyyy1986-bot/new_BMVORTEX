@@ -1,0 +1,28 @@
+kind = "web"
+previewPath = "/"
+title = "Vortex — Control Panel"
+description = "A full-featured control panel for managing Meta/Facebook ad accounts, proxies, card tools, PayPal integrations, and more. Built for power users who need to manage multiple accounts and automations from a single dashboard."
+version = "1.0.0"
+id = "artifacts/vortex"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 22676
+
+[services.development]
+run = "pnpm --filter @workspace/vortex run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/vortex", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/vortex/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "22676"
+BASE_PATH = "/"

@@ -1,0 +1,673 @@
+// ============================================================
+//  SMART BROWSER — session engine (Supabase Edge Function)
+//
+//  All provider interaction happens here, server-side. The
+//  frontend only ever sees a session id + live view URL.
+//
+//  Required environment secrets:
+//    SB_KEYS_SECRET      — passphrase used to encrypt API keys at rest
+//    SB_WATCHDOG_SECRET  — shared secret for the scheduled watchdog call
+//  Optional:
+//    BROWSER_USE_API_BASE — defaults to https://api.browser-use.com/api/v4
+//
+//  Routes (all under /smart-browser):
+//    POST   /start                    user: start a session
+//    POST   /stop      {id}           user/admin: stop a session
+//    GET    /mine                     user: own sessions + quota summary
+//    POST   /sweep                    watchdog (x-watchdog-secret header)
+//    GET    /admin/keys               admin: list keys (encrypted, masked)
+//    POST   /admin/keys               admin: add {label, key}
+//    PATCH  /admin/keys/{id}          admin: {is_active?, label?}
+//    DELETE /admin/keys/{id}          admin: remove key
+//    GET    /admin/settings           admin: global settings
+//    PUT    /admin/settings           admin: update global settings
+//    GET    /admin/plans              admin: list plans
+//    POST   /admin/plans              admin: upsert plan
+//    DELETE /admin/plans/{name}       admin: remove plan
+//    GET    /admin/limits             admin: per-user limits
+//    PUT    /admin/limits/{userId}    admin: upsert user limits/overrides
+//    DELETE /admin/limits/{userId}    admin: remove user limits row
+//    GET    /admin/sessions           admin: live + recent sessions
+//    POST   /admin/sessions/{id}/stop admin: force stop any session
+// ============================================================
+
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const KEYS_SECRET = Deno.env.get("SB_KEYS_SECRET") ?? "";
+const WATCHDOG_SECRET = Deno.env.get("SB_WATCHDOG_SECRET") ?? "";
+const PROVIDER_BASE = (Deno.env.get("BROWSER_USE_API_BASE") ?? "https://api.browser-use.com/api/v4").replace(/\/$/, "");
+
+const admin = createClient(supabaseUrl, serviceKey, {
+  auth: { autoRefreshToken: false, persistSession: false },
+});
+
+// ── HTTP helpers ────────────────────────────────────────────────
+function corsHeaders(origin: string | null) {
+  const allowed = origin === "https://beshoy.pntr.dev" || origin === "http://localhost:5173";
+  return {
+    "Access-Control-Allow-Origin": allowed ? origin! : "https://beshoy.pntr.dev",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-watchdog-secret",
+    "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+    Vary: "Origin",
+  };
+}
+
+function json(data: unknown, status = 200, origin: string | null = null) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders(origin), "Content-Type": "application/json" },
+  });
+}
+
+function routePath(req: Request) {
+  const pathname = new URL(req.url).pathname;
+  const marker = pathname.indexOf("/smart-browser");
+  if (marker >= 0) return pathname.slice(marker + "/smart-browser".length) || "/";
+  return pathname;
+}
+
+async function bodyJson(req: Request): Promise<Record<string, unknown>> {
+  try { return await req.json(); } catch { return {}; }
+}
+
+// ── Auth ────────────────────────────────────────────────────────
+async function requireUser(req: Request) {
+  const token = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+  if (!token) throw new Error("Authorization header required");
+  const { data: { user }, error } = await admin.auth.getUser(token);
+  if (error || !user) throw new Error("Invalid or expired token");
+  const { data: profile } = await admin.from("profiles").select("role, is_frozen").eq("id", user.id).maybeSingle();
+  return { user, profile };
+}
+
+async function requireAdmin(req: Request) {
+  const { user, profile } = await requireUser(req);
+  if (!profile || !["admin", "owner"].includes(profile.role)) throw new Error("Admin access required");
+  return { user, role: profile.role };
+}
+
+function requireWatchdog(req: Request) {
+  const secret = req.headers.get("x-watchdog-secret") ?? "";
+  if (!WATCHDOG_SECRET || secret !== WATCHDOG_SECRET) throw new Error("Watchdog authentication failed");
+}
+
+// ── Key encryption (AES-256-GCM) ────────────────────────────────
+async function aesKey(): Promise<CryptoKey> {
+  if (!KEYS_SECRET) throw new Error("SB_KEYS_SECRET is not configured on the server");
+  const material = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(KEYS_SECRET));
+  return crypto.subtle.importKey("raw", material, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+
+async function encryptKey(plain: string): Promise<string> {
+  const k = await aesKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, new TextEncoder().encode(plain));
+  const b64 = (buf: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  return `${b64(iv.buffer)}.${b64(ct)}`;
+}
+
+async function decryptKey(stored: string): Promise<string> {
+  const k = await aesKey();
+  const [ivPart, ctPart] = stored.split(".");
+  if (!ivPart || !ctPart) throw new Error("Corrupt encrypted key record");
+  const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(ivPart) }, k, unb64(ctPart).buffer as ArrayBuffer);
+  return new TextDecoder().decode(plain);
+}
+
+// ── Provider API ────────────────────────────────────────────────
+type ProviderBrowser = { id: string; live_url?: string; cdp_url?: string };
+
+async function providerCreate(apiKey: string, opts: { country: string; timeoutMin: number }): Promise<ProviderBrowser> {
+  const res = await fetch(`${PROVIDER_BASE}/browsers`, {
+    method: "POST",
+    headers: { "X-Browser-Use-API-Key": apiKey, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      proxy_country_code: opts.country,
+      timeout: opts.timeoutMin,
+      allow_resizing: true,
+    }),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    const err = new Error(`Provider create failed (HTTP ${res.status}): ${text.slice(0, 200)}`);
+    (err as Error & { status?: number }).status = res.status;
+    throw err;
+  }
+  const data = JSON.parse(text);
+  const id = String(data.id ?? data.browser_id ?? "");
+  if (!id) throw new Error("Provider returned no session id");
+  return { id, live_url: data.live_url, cdp_url: data.cdp_url };
+}
+
+async function providerStop(apiKey: string, providerId: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${PROVIDER_BASE}/browsers/${encodeURIComponent(providerId)}`, {
+      method: "PATCH",
+      headers: { "X-Browser-Use-API-Key": apiKey, "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "stop" }),
+    });
+    return res.ok || [404, 409, 410].includes(res.status);
+  } catch {
+    return false;
+  }
+}
+
+// ── Settings / limits resolution ────────────────────────────────
+type GlobalSettings = { enabled: boolean; max_session_min: number; max_total_sessions: number };
+
+async function getSettings(): Promise<GlobalSettings> {
+  const { data, error } = await admin.from("browser_settings").select("*").eq("id", 1).maybeSingle();
+  if (error) throw error;
+  return {
+    enabled: data?.enabled ?? true,
+    max_session_min: Number(data?.max_session_min ?? 120),
+    max_total_sessions: Number(data?.max_total_sessions ?? 0),
+  };
+}
+
+type EffectiveLimits = {
+  max_concurrent: number;
+  max_session_min: number;
+  quota_minutes: number | null;   // null = unlimited
+  quota_period: "daily" | "monthly" | "once";
+  max_sessions_period: number | null;
+  allowed_countries: string[] | null;
+  expires_at: string | null;
+};
+
+function periodStart(period: "daily" | "monthly" | "once"): string | null {
+  const now = new Date();
+  if (period === "daily") return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+  if (period === "monthly") return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  return null; // "once" = all time
+}
+
+async function resolveLimits(userId: string, settings: GlobalSettings): Promise<EffectiveLimits> {
+  const { data: ul } = await admin.from("user_browser_limits").select("*").eq("user_id", userId).maybeSingle();
+  let plan: Record<string, unknown> | null = null;
+  if (ul?.plan_name) {
+    const { data } = await admin.from("browser_plans").select("*").eq("name", ul.plan_name).maybeSingle();
+    plan = data ?? null;
+  }
+  const pick = (override: unknown, planVal: unknown, fallback: unknown) => {
+    if (override !== null && override !== undefined && override !== "") return override;
+    if (planVal !== null && planVal !== undefined && planVal !== "") return planVal;
+    return fallback;
+  };
+  const num = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isFinite(n) && v !== null && v !== undefined && v !== "" ? n : null;
+  };
+  return {
+    max_concurrent: Number(pick(ul?.o_max_concurrent, plan?.max_concurrent, 1)),
+    max_session_min: Number(pick(ul?.o_max_session_min, plan?.max_session_min, settings.max_session_min)),
+    quota_minutes: num(pick(ul?.o_quota_minutes, plan?.quota_minutes, null)),
+    quota_period: (pick(ul?.o_quota_period, plan?.quota_period, "monthly") as "daily" | "monthly" | "once") ?? "monthly",
+    max_sessions_period: num(pick(ul?.o_max_sessions_period, plan?.max_sessions_period, null)),
+    allowed_countries: (pick(ul?.o_allowed_countries, plan?.allowed_countries, null) as string[] | null) ?? null,
+    expires_at: ul?.expires_at ?? null,
+  };
+}
+
+async function usageSummary(userId: string, limits: EffectiveLimits) {
+  const start = periodStart(limits.quota_period);
+  let q = admin.from("browser_session_usage").select("minutes").eq("user_id", userId);
+  if (start) q = q.gte("created_at", start);
+  const { data: usage } = await q;
+  const usedMinutes = (usage ?? []).reduce((s, r) => s + Number(r.minutes ?? 0), 0);
+
+  let sq = admin.from("browser_sessions").select("id", { count: "exact", head: true }).eq("user_id", userId);
+  if (start) sq = sq.gte("started_at", start);
+  const { count: sessionsInPeriod } = await sq;
+
+  const { count: activeCount } = await admin
+    .from("browser_sessions")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId).eq("status", "active").gt("expires_at", new Date().toISOString());
+
+  const quotaRemaining = limits.quota_minutes === null ? null : Math.max(0, limits.quota_minutes - usedMinutes);
+  return { used_minutes: Math.round(usedMinutes * 100) / 100, quota_remaining: quotaRemaining,
+           sessions_in_period: sessionsInPeriod ?? 0, active_count: activeCount ?? 0 };
+}
+
+// ── Watchdog: platform-side stop for finished-but-not-stopped ──
+async function runSweep() {
+  await admin.rpc("sweep_expired_browser_sessions");
+
+  // Stop provider browsers for rows we marked finished but never confirmed.
+  const { data: pending } = await admin
+    .from("browser_sessions")
+    .select("id, provider_id, api_key_id")
+    .eq("provider_stopped", false)
+    .not("provider_id", "is", null)
+    .in("status", ["expired", "stopped", "error"])
+    .limit(50);
+  if (!pending?.length) return { stopped: 0 };
+
+  let stopped = 0;
+  for (const row of pending) {
+    let ok = false;
+    if (row.api_key_id) {
+      const { data: keyRow } = await admin.from("browser_api_keys").select("key_encrypted").eq("id", row.api_key_id).maybeSingle();
+      if (keyRow?.key_encrypted) {
+        try { ok = await providerStop(await decryptKey(keyRow.key_encrypted), row.provider_id); } catch { ok = false; }
+      }
+    }
+    if (!ok) {
+      // Key missing/decryption failed: try every active key as a fallback.
+      const { data: keys } = await admin.from("browser_api_keys").select("key_encrypted").eq("is_active", true);
+      for (const k of keys ?? []) {
+        try { if (await providerStop(await decryptKey(k.key_encrypted), row.provider_id)) { ok = true; break; } } catch { /* next */ }
+      }
+    }
+    if (ok) {
+      await admin.from("browser_sessions").update({ provider_stopped: true }).eq("id", row.id);
+      stopped += 1;
+    }
+  }
+  return { stopped };
+}
+
+// ── Least-loaded key selection ──────────────────────────────────
+async function pickKeys(): Promise<Array<{ id: string; plain: string }>> {
+  const { data: keys, error } = await admin
+    .from("browser_api_keys").select("id, key_encrypted").eq("is_active", true);
+  if (error) throw error;
+  if (!keys?.length) throw new Error("No active keys configured. Contact support.");
+
+  // Count active sessions per key; ascending = least loaded first.
+  const { data: sessions } = await admin
+    .from("browser_sessions").select("api_key_id").eq("status", "active").gt("expires_at", new Date().toISOString());
+  const load = new Map<string, number>();
+  for (const s of sessions ?? []) if (s.api_key_id) load.set(s.api_key_id, (load.get(s.api_key_id) ?? 0) + 1);
+
+  const sorted = [...keys].sort((a, b) => (load.get(a.id) ?? 0) - (load.get(b.id) ?? 0));
+  const out: Array<{ id: string; plain: string }> = [];
+  for (const k of sorted) out.push({ id: k.id, plain: await decryptKey(k.key_encrypted) });
+  return out;
+}
+
+async function markKeyError(keyId: string, message: string) {
+  await admin.from("browser_api_keys")
+    .update({ last_error: message.slice(0, 300), updated_at: new Date().toISOString() })
+    .eq("id", keyId);
+}
+
+// ── Start a session (full server-side enforcement) ─────────────
+async function startSession(userId: string, input: Record<string, unknown>) {
+  const settings = await getSettings();
+  if (!settings.enabled) throw new Error("This tool is temporarily disabled");
+
+  const { data: profile } = await admin.from("profiles").select("is_frozen").eq("id", userId).maybeSingle();
+  if (profile?.is_frozen) throw new Error("Your account is frozen");
+
+  const country = String(input.country ?? "us").toLowerCase().slice(0, 2);
+  if (!/^[a-z]{2}$/.test(country)) throw new Error("Invalid country code");
+
+  const limits = await resolveLimits(userId, settings);
+
+  if (limits.expires_at && new Date(limits.expires_at) <= new Date())
+    throw new Error("Your subscription has expired");
+
+  if (limits.allowed_countries && !limits.allowed_countries.map((c) => c.toLowerCase()).includes(country))
+    throw new Error("This location is not included in your plan");
+
+  const summary = await usageSummary(userId, limits);
+  if (summary.active_count >= limits.max_concurrent)
+    throw new Error(`You already have ${limits.max_concurrent} session(s) running. Stop one first.`);
+
+  if (settings.max_total_sessions > 0) {
+    const { count: totalActive } = await admin
+      .from("browser_sessions").select("id", { count: "exact", head: true })
+      .eq("status", "active").gt("expires_at", new Date().toISOString());
+    if ((totalActive ?? 0) >= settings.max_total_sessions)
+      throw new Error("The service is at capacity right now. Try again shortly.");
+  }
+
+  if (limits.max_sessions_period !== null && summary.sessions_in_period >= limits.max_sessions_period)
+    throw new Error("You reached the session limit for this period");
+
+  if (limits.quota_remaining !== null && limits.quota_remaining < 1)
+    throw new Error("You used all the minutes available for this period");
+
+  // Duration = min(per-user cap, global cap, remaining quota)
+  let durationMin = Math.min(limits.max_session_min, settings.max_session_min);
+  if (limits.quota_remaining !== null) durationMin = Math.min(durationMin, Math.floor(limits.quota_remaining));
+  durationMin = Math.max(1, Math.floor(durationMin));
+
+  // Create on the platform, trying the least-loaded key first; on a
+  // key-level failure (auth/quota/blocked) mark it and fall to the next.
+  const keys = await pickKeys();
+  let browser: ProviderBrowser | null = null;
+  let usedKeyId: string | null = null;
+  let lastErr = "";
+  for (const key of keys) {
+    try {
+      browser = await providerCreate(key.plain, { country, timeoutMin: durationMin });
+      usedKeyId = key.id;
+      break;
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e);
+      const status = (e as Error & { status?: number }).status;
+      await markKeyError(key.id, lastErr);
+      // Hard key problems (auth/quota) → skip to next key. Other errors → also try next.
+      if (status && status < 500 && status !== 429) continue;
+    }
+  }
+  if (!browser) throw new Error(`Could not start a session: ${lastErr || "no usable keys"}`);
+
+  const startsAt = new Date();
+  const expiresAt = new Date(startsAt.getTime() + durationMin * 60_000);
+  const { data: session, error } = await admin.from("browser_sessions").insert({
+    user_id: userId,
+    provider_id: browser.id,
+    api_key_id: usedKeyId,
+    live_url: browser.live_url ?? null,
+    country,
+    status: "active",
+    duration_min: durationMin,
+    started_at: startsAt.toISOString(),
+    expires_at: expiresAt.toISOString(),
+  }).select("*").single();
+  if (error) throw error;
+
+  await admin.from("browser_api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", usedKeyId);
+
+  // cdp_url stays server-side; the user only gets the live view link.
+  return {
+    id: session.id,
+    live_url: browser.live_url ?? null,
+    country,
+    duration_min: durationMin,
+    started_at: session.started_at,
+    expires_at: session.expires_at,
+  };
+}
+
+// ── Stop a session + record usage ───────────────────────────────
+async function stopSession(sessionId: string, userId: string, isAdmin: boolean, reason: string) {
+  const { data: session } = await admin.from("browser_sessions").select("*").eq("id", sessionId).maybeSingle();
+  if (!session) throw new Error("Session not found");
+  if (session.user_id !== userId && !isAdmin) throw new Error("This is not your session");
+  if (session.status !== "active") return { ok: true, already: true };
+
+  // Platform-side stop (best effort; watchdog retries if this fails).
+  let stoppedOnPlatform = false;
+  if (session.provider_id && session.api_key_id) {
+    const { data: keyRow } = await admin.from("browser_api_keys").select("key_encrypted").eq("id", session.api_key_id).maybeSingle();
+    if (keyRow?.key_encrypted) {
+      try { stoppedOnPlatform = await providerStop(await decryptKey(keyRow.key_encrypted), session.provider_id); } catch { /* watchdog will retry */ }
+    }
+  }
+
+  const now = new Date();
+  const elapsedMin = Math.max(0, (now.getTime() - new Date(session.started_at).getTime()) / 60_000);
+  const minutes = Math.round(Math.min(elapsedMin, session.duration_min) * 100) / 100;
+
+  await admin.from("browser_sessions").update({
+    status: reason === "timeout" ? "expired" : "stopped",
+    stopped_at: now.toISOString(),
+    stop_reason: reason,
+    provider_stopped: stoppedOnPlatform,
+  }).eq("id", sessionId);
+
+  await admin.from("browser_session_usage").insert({
+    user_id: session.user_id, session_id: sessionId, minutes,
+  });
+
+  return { ok: true, minutes };
+}
+
+// ── Main handler ────────────────────────────────────────────────
+async function handle(req: Request) {
+  const origin = req.headers.get("Origin");
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders(origin) });
+
+  const path = routePath(req);
+  const method = req.method;
+
+  // Watchdog route — shared-secret auth, no user JWT.
+  if (path === "/sweep" && method === "POST") {
+    requireWatchdog(req);
+    const result = await runSweep();
+    return json({ ok: true, ...result }, 200, origin);
+  }
+
+  // ── Admin routes ──
+  if (path.startsWith("/admin")) {
+    const { user, role } = await requireAdmin(req);
+
+    // USERS (for the per-user limits picker)
+    if (path === "/admin/users" && method === "GET") {
+      const { data, error } = await admin.from("profiles")
+        .select("id, email, username, role").order("created_at", { ascending: false });
+      if (error) throw error;
+      return json({ ok: true, users: data ?? [] }, 200, origin);
+    }
+
+    // KEYS
+    if (path === "/admin/keys" && method === "GET") {
+      const { data, error } = await admin.from("browser_api_keys")
+        .select("id, label, key_hint, is_active, last_error, last_used_at, created_at")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      return json({ ok: true, keys: data ?? [] }, 200, origin);
+    }
+    if (path === "/admin/keys" && method === "POST") {
+      const input = await bodyJson(req);
+      const key = String(input.key ?? "").trim();
+      const label = String(input.label ?? "").trim() || "key";
+      if (!key) return json({ ok: false, error: "key is required" }, 400, origin);
+      const encrypted = await encryptKey(key);
+      const hint = `…${key.slice(-4)}`;
+      const { data, error } = await admin.from("browser_api_keys")
+        .insert({ label, key_encrypted: encrypted, key_hint: hint }).select("id, label, key_hint, is_active").single();
+      if (error) throw error;
+      return json({ ok: true, key: data }, 200, origin);
+    }
+    const keyMatch = path.match(/^\/admin\/keys\/([^/]+)$/);
+    if (keyMatch) {
+      const id = keyMatch[1];
+      if (method === "PATCH") {
+        const input = await bodyJson(req);
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (typeof input.is_active === "boolean") patch.is_active = input.is_active;
+        if (typeof input.label === "string") patch.label = input.label.slice(0, 80);
+        if (input.clear_error === true) patch.last_error = null;
+        if (Object.keys(patch).length === 1) return json({ ok: false, error: "Nothing to update" }, 400, origin);
+        const { error } = await admin.from("browser_api_keys").update(patch).eq("id", id);
+        if (error) throw error;
+        return json({ ok: true }, 200, origin);
+      }
+      if (method === "DELETE") {
+        const { error } = await admin.from("browser_api_keys").delete().eq("id", id);
+        if (error) throw error;
+        return json({ ok: true }, 200, origin);
+      }
+    }
+
+    // GLOBAL SETTINGS
+    if (path === "/admin/settings") {
+      if (method === "GET") {
+        const { data, error } = await admin.from("browser_settings").select("*").eq("id", 1).maybeSingle();
+        if (error) throw error;
+        return json({ ok: true, settings: data }, 200, origin);
+      }
+      if (method === "PUT") {
+        const input = await bodyJson(req);
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (typeof input.enabled === "boolean") patch.enabled = input.enabled;
+        for (const key of ["max_session_min", "max_total_sessions"]) {
+          if (input[key] !== undefined) {
+            const v = Math.round(Number(input[key]));
+            if (!Number.isFinite(v) || v < 0 || v > 100000) return json({ ok: false, error: `Invalid ${key}` }, 400, origin);
+            patch[key] = v;
+          }
+        }
+        if (typeof input.watchdog_url === "string") patch.watchdog_url = input.watchdog_url.trim() || null;
+        if (Object.keys(patch).length === 1) return json({ ok: false, error: "Nothing to update" }, 400, origin);
+        const { data, error } = await admin.from("browser_settings").upsert({ id: 1, ...patch }, { onConflict: "id" }).select("*").single();
+        if (error) throw error;
+        return json({ ok: true, settings: data }, 200, origin);
+      }
+    }
+
+    // PLANS
+    if (path === "/admin/plans" && method === "GET") {
+      const { data, error } = await admin.from("browser_plans").select("*").order("name");
+      if (error) throw error;
+      return json({ ok: true, plans: data ?? [] }, 200, origin);
+    }
+    if (path === "/admin/plans" && method === "POST") {
+      const input = await bodyJson(req);
+      const name = String(input.name ?? "").trim().toLowerCase();
+      if (!/^[a-z0-9_-]{1,40}$/.test(name)) return json({ ok: false, error: "Plan name must be 1-40 chars (letters, numbers, -, _)" }, 400, origin);
+      const row = {
+        name,
+        max_concurrent: input.max_concurrent ?? null,
+        max_session_min: input.max_session_min ?? null,
+        quota_minutes: input.quota_minutes ?? null,
+        quota_period: input.quota_period ?? null,
+        max_sessions_period: input.max_sessions_period ?? null,
+        allowed_countries: Array.isArray(input.allowed_countries) ? input.allowed_countries : null,
+      };
+      const { data, error } = await admin.from("browser_plans").upsert(row, { onConflict: "name" }).select("*").single();
+      if (error) throw error;
+      return json({ ok: true, plan: data }, 200, origin);
+    }
+    const planMatch = path.match(/^\/admin\/plans\/([^/]+)$/);
+    if (planMatch && method === "DELETE") {
+      const { error } = await admin.from("browser_plans").delete().eq("name", planMatch[1]);
+      if (error) throw error;
+      return json({ ok: true }, 200, origin);
+    }
+
+    // PER-USER LIMITS
+    if (path === "/admin/limits" && method === "GET") {
+      const { data, error } = await admin.from("user_browser_limits").select("*").order("updated_at", { ascending: false });
+      if (error) throw error;
+      return json({ ok: true, limits: data ?? [] }, 200, origin);
+    }
+    const limitMatch = path.match(/^\/admin\/limits\/([^/]+)$/);
+    if (limitMatch) {
+      const userId = limitMatch[1];
+      if (method === "PUT") {
+        const input = await bodyJson(req);
+        const row: Record<string, unknown> = { user_id: userId, updated_at: new Date().toISOString() };
+        const fields: Array<[string, string]> = [
+          ["plan_name", "plan_name"],
+          ["o_max_concurrent", "o_max_concurrent"],
+          ["o_max_session_min", "o_max_session_min"],
+          ["o_quota_minutes", "o_quota_minutes"],
+          ["o_quota_period", "o_quota_period"],
+          ["o_max_sessions_period", "o_max_sessions_period"],
+          ["o_allowed_countries", "o_allowed_countries"],
+          ["expires_at", "expires_at"],
+        ];
+        for (const [inputKey, dbKey] of fields) {
+          if (Object.prototype.hasOwnProperty.call(input, inputKey)) row[dbKey] = input[inputKey] ?? null;
+        }
+        if (row.o_quota_period !== undefined && row.o_quota_period !== null &&
+            !["daily", "monthly", "once"].includes(String(row.o_quota_period)))
+          return json({ ok: false, error: "quota_period must be daily, monthly or once" }, 400, origin);
+        const { data, error } = await admin.from("user_browser_limits").upsert(row, { onConflict: "user_id" }).select("*").single();
+        if (error) throw error;
+        return json({ ok: true, limits: data }, 200, origin);
+      }
+      if (method === "DELETE") {
+        const { error } = await admin.from("user_browser_limits").delete().eq("user_id", userId);
+        if (error) throw error;
+        return json({ ok: true }, 200, origin);
+      }
+    }
+
+    // SESSIONS
+    if (path === "/admin/sessions" && method === "GET") {
+      const { data, error } = await admin.from("browser_sessions")
+        .select("*").order("started_at", { ascending: false }).limit(200);
+      if (error) throw error;
+      // Attach emails + key labels for the admin view.
+      const userIds = [...new Set((data ?? []).map((s) => s.user_id).filter(Boolean))];
+      const keyIds = [...new Set((data ?? []).map((s) => s.api_key_id).filter(Boolean))];
+      const [{ data: profiles }, { data: keys }] = await Promise.all([
+        userIds.length ? admin.from("profiles").select("id, email, username").in("id", userIds) : Promise.resolve({ data: [] as unknown[] }),
+        keyIds.length ? admin.from("browser_api_keys").select("id, label").in("id", keyIds) : Promise.resolve({ data: [] as unknown[] }),
+      ]);
+      const emailOf = new Map((profiles ?? []).map((p: { id: string; email?: string; username?: string }) => [p.id, p.email || p.username || p.id.slice(0, 8)]));
+      const keyLabel = new Map((keys ?? []).map((k: { id: string; label: string }) => [k.id, k.label]));
+      const sessions = (data ?? []).map((s) => ({ ...s, user_label: emailOf.get(s.user_id) ?? s.user_id, key_label: s.api_key_id ? keyLabel.get(s.api_key_id) ?? null : null }));
+      return json({ ok: true, sessions }, 200, origin);
+    }
+    const stopMatch = path.match(/^\/admin\/sessions\/([^/]+)\/stop$/);
+    if (stopMatch && method === "POST") {
+      const result = await stopSession(stopMatch[1], user.id, true, "admin");
+      return json({ ok: true, ...result }, 200, origin);
+    }
+
+    return json({ ok: false, error: "Not found" }, 404, origin);
+  }
+
+  // ── User routes ──
+  const { user, profile } = await requireUser(req);
+
+  if (path === "/start" && method === "POST") {
+    const input = await bodyJson(req);
+    const result = await startSession(user.id, input);
+    return json({ ok: true, session: result }, 200, origin);
+  }
+
+  if (path === "/stop" && method === "POST") {
+    const input = await bodyJson(req);
+    const id = String(input.id ?? "");
+    if (!id) return json({ ok: false, error: "id is required" }, 400, origin);
+    // Opportunistic sweep keeps expired rows accounted for before we answer.
+    await runSweep().catch(() => {});
+    const result = await stopSession(id, user.id, profile?.role === "admin" || profile?.role === "owner", "user");
+    return json({ ok: true, ...result }, 200, origin);
+  }
+
+  if (path === "/mine" && method === "GET") {
+    await runSweep().catch(() => {});
+    const settings = await getSettings();
+    const limits = await resolveLimits(user.id, settings);
+    const summary = await usageSummary(user.id, limits);
+    const { data: sessions } = await admin.from("browser_sessions")
+      .select("id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url")
+      .eq("user_id", user.id).order("started_at", { ascending: false }).limit(50);
+
+    // Provider ids stay server-side; the user only needs the stored live view link.
+    const safe = (sessions ?? []).map(({ id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url }) => ({
+      id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url,
+    }));
+
+    return json({
+      ok: true,
+      enabled: settings.enabled,
+      limits: {
+        max_concurrent: limits.max_concurrent,
+        max_session_min: Math.min(limits.max_session_min, settings.max_session_min),
+        quota_minutes: limits.quota_minutes,
+        quota_period: limits.quota_period,
+        expires_at: limits.expires_at,
+      },
+      usage: summary,
+      sessions: safe.filter((s) => s.status === "active"),
+      history: safe.filter((s) => s.status !== "active"),
+    }, 200, origin);
+  }
+
+  return json({ ok: false, error: "Not found" }, 404, origin);
+}
+
+Deno.serve(async (req) => {
+  try { return await handle(req); }
+  catch (error) {
+    const origin = req.headers.get("Origin");
+    const message = error instanceof Error ? error.message : "Unexpected server error";
+    const status = /Authorization|token|access required|Watchdog/i.test(message) ? 401 : 400;
+    return json({ ok: false, error: message }, status, origin);
+  }
+});
