@@ -20,11 +20,24 @@ Run `supabase/migrations/20261219000000_smart_browser.sql` in the Supabase
 SQL Editor of the project that serves the site (the same one hosting
 `admin-api`). It is idempotent.
 
+> **Symptom if this step (or step 2) is skipped:** every section of
+> Admin → 🌐 Browser shows `Failed to fetch`. That is because the
+> `smart-browser` Edge Function does not exist on the project yet (the CORS
+> preflight gets a 404, which the browser reports as a network error).
+> You can confirm with:
+> `https://kzxsszdvhwoaasetauhj.supabase.co/functions/v1/smart-browser/health`
+> → must return `{"ok":true,"service":"smart-browser"}`.
+
 ## 2. Deploy the Edge Function
 
 ```bash
 supabase functions deploy smart-browser
 ```
+
+`supabase/config.toml` sets `verify_jwt = false` for this function because it
+does its own auth: user/admin routes verify the Supabase JWT inside the
+function, and `/sweep` uses the `x-watchdog-secret` header. If deploying from
+the CLI without `config.toml`, pass `--no-verify-jwt`.
 
 Then set its secrets:
 
@@ -50,6 +63,15 @@ through to the next key — sessions keep working.
 
 Same **🌐 Browser** tab:
 
+- **Session Setup (Auto)** — everything applied automatically to every
+  session, server-side. Users never type a link, cookies or code:
+  - **Start URL** — the page each new session opens on directly.
+  - **Cookies** — pasted once (Cookie-Editor JSON or `a=1; b=2`), stored
+    AES-256-GCM encrypted with `SB_KEYS_SECRET`, injected before the page
+    loads. Leave blank to keep the stored set; "مسح الكوكيز" removes it.
+  - **Auto Scripts** — JS snippets injected into every new page of every
+    session (`Page.addScriptToEvaluateOnNewDocument`), with enable/disable
+    per script. Same idea as the desktop tool's auto-run tools.
 - **Global Settings** — master on/off, max minutes per session (replaces the
   old hardcoded `MAX_SESSION_MIN = 120`), site-wide concurrent session cap,
   watchdog URL.

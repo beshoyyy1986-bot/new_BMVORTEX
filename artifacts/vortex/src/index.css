@@ -123,6 +123,35 @@ body {
 }
 
 /* ─────────────────────────────────────────────────────────────────────
+   SITE BACKDROP — dark grid artwork + gold/teal glows.
+   Applied to the dark page shell; inner panels sit on it translucently so
+   the grid and the corner glows stay visible.
+   ───────────────────────────────────────────────────────────────────── */
+.vx-grid-bg {
+  background-color: #07090d;
+  background-image: url("/dark-grid-bg.png");
+  background-size: cover;
+  background-position: center top;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
+@media (max-width: 640px) {
+  /* fixed backgrounds stutter on mobile Safari — scroll with the page */
+  .vx-grid-bg { background-attachment: scroll; }
+}
+
+/* Dark header: black glass with the bright gold unterline from the artwork. */
+.vx-header-dark {
+  background: linear-gradient(180deg, rgba(10,12,16,0.94) 0%, rgba(7,9,12,0.96) 100%);
+  border-bottom-color: #d9a521;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.06),
+    0 1px 0 0 rgba(217,165,33,0.95),
+    0 2px 22px rgba(217,165,33,0.28),
+    0 10px 30px rgba(0,0,0,0.80);
+}
+
+/* ─────────────────────────────────────────────────────────────────────
    1. TYPE SCALE FLOOR
    The UI leaned on 9/10/11px text for labels, hints, badges and table
    cells. Each step is raised while the ORDER between them is preserved,

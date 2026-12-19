@@ -1,0 +1,10 @@
+# Supabase project that serves the site (hosts admin-api and smart-browser).
+project_id = "kzxsszdvhwoaasetauhj"
+
+# smart-browser authenticates every request itself:
+#   - user/admin routes: Supabase Auth JWT verified by the function (getUser)
+#   - /sweep watchdog:    shared secret header (x-watchdog-secret)
+# So the gateway must NOT require a Supabase JWT (the pg_cron watchdog call
+# has none). Deploy with: supabase functions deploy smart-browser
+[functions.smart-browser]
+verify_jwt = false

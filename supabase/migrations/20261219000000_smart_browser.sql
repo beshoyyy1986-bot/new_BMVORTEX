@@ -180,6 +180,11 @@ BEGIN
 END;
 $$;
 
+-- Only the server (service_role via the Edge Function) and the cron job
+-- (postgres) may trigger the sweep — not browser clients.
+REVOKE ALL ON FUNCTION public.sweep_expired_browser_sessions() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.sweep_expired_browser_sessions() TO service_role;
+
 
 -- ══════════════════════════════════════════════════════════════
 --  8. OPTIONAL AUTOMATIC SCHEDULING (pg_cron + pg_net)
@@ -240,3 +245,24 @@ $$;
 --   );
 --
 -- See docs/smart-browser-setup.md for the full checklist.
+
+
+-- ══════════════════════════════════════════════════════════════
+--  9. SESSION SETUP — applied automatically to every session
+--     (admin-managed; the user never types a URL, cookies or code)
+-- ══════════════════════════════════════════════════════════════
+ALTER TABLE public.browser_settings
+  ADD COLUMN IF NOT EXISTS start_url         text,   -- page opened automatically in every session
+  ADD COLUMN IF NOT EXISTS cookies_encrypted text,   -- AES-256-GCM encrypted cookie payload
+  ADD COLUMN IF NOT EXISTS cookies_hint      text;   -- small summary for the admin panel only
+
+CREATE TABLE IF NOT EXISTS public.browser_auto_scripts (
+  id         uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       text        NOT NULL DEFAULT '',
+  code       text        NOT NULL,                   -- JS injected on every new document
+  is_enabled boolean     NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.browser_auto_scripts ENABLE ROW LEVEL SECURITY;

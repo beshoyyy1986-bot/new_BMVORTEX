@@ -299,7 +299,7 @@ ProfileDropdown.propTypes = {
 function AuthPageShell({ title, subtitle, children, isDark }) {
   return (
     <div className={`flex min-h-screen flex-col items-center justify-center gap-7 p-6 ${
-      isDark ? "bg-[#0a0c10]" : "vx-light bg-[#eef1f6]"
+      isDark ? "vx-grid-bg" : "vx-light bg-[#eef1f6]"
     }`}>
       {/* A clear step between page title and supporting line: the title is
           the only 30px element on screen, the subtitle is muted body text. */}
@@ -366,9 +366,9 @@ function ensureSupabase() {
 // refreshed the token on tab focus.
 function ToolPage({ children }) {
   return (
-    <div className="min-h-screen w-full bg-[#07090d] px-3 py-4 sm:px-6 sm:py-6">
+    <div className="vx-grid-bg min-h-screen w-full px-3 py-4 sm:px-6 sm:py-6">
       <div className="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-[1180px] flex-col overflow-hidden
-                      rounded-2xl border border-white/15 bg-[#0a0c10]
+                      rounded-2xl border border-white/15 bg-[#0a0c10]/80 backdrop-blur-[2px]
                       shadow-[0_10px_40px_-12px_rgba(0,0,0,0.9)] sm:min-h-[calc(100vh-3rem)]">
         <Suspense fallback={<ChunkFallback />}>{children}</Suspense>
       </div>
@@ -1099,7 +1099,7 @@ export default function SecureDashboardApp() {
       );
     }
     return (
-      <div className="min-h-screen w-full overflow-auto bg-[#0a0c10] p-4">
+      <div className="vx-grid-bg min-h-screen w-full overflow-auto p-4">
         <Suspense fallback={<ChunkFallback />}>
           <AdminPanel onClose={() => navigateTo("/")} isOwner={userInfo.role === "owner"} />
         </Suspense>
@@ -1111,37 +1111,28 @@ export default function SecureDashboardApp() {
   return (
     <div dir={isArabic ? "rtl" : "ltr"}
       className={`min-h-screen w-full transition-colors duration-300 ${themeScope} ${
-        isDark ? "bg-[#07090d] text-white" : "bg-[#e6eaf1] text-slate-900"
+        isDark ? "vx-grid-bg text-white" : "bg-[#e6eaf1] text-slate-900"
       }`}>
       {/* The content column is lifted off the page with a visible edge and a
           cast shadow, so the app reads as a surface sitting on a backdrop
           rather than as one continuous flat field. */}
       <div className={`relative mx-auto min-h-screen w-full max-w-[1600px] border-x ${
         isDark
-          ? "border-white/15 bg-[#12151c] shadow-[0_0_80px_rgba(0,0,0,0.7)]"
+          ? "border-white/15 bg-[#090b0f]/72 shadow-[0_0_80px_rgba(0,0,0,0.7)] backdrop-blur-[2px]"
           : "border-slate-300 bg-white shadow-[0_0_60px_rgba(15,23,42,0.12)]"
       }`}>
 
-        {/* Background gradient */}
-        <div className={`pointer-events-none absolute inset-0 ${
-          isDark ? "bg-[radial-gradient(circle_at_20%_10%,rgba(92,155,255,0.07),transparent_32%),linear-gradient(135deg,#1a1f2a,#0d1016_55%,#141922)]"
-                 : "bg-[radial-gradient(circle_at_20%_10%,rgba(59,130,246,0.06),transparent_30%),linear-gradient(135deg,#ffffff,#f4f7fb_55%,#eaeff6)]"
-        }`} />
+        {/* Background gradient — light theme only; dark theme shows the grid artwork */}
+        {!isDark && (
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_10%,rgba(59,130,246,0.06),transparent_30%),linear-gradient(135deg,#ffffff,#f4f7fb_55%,#eaeff6)]" />
+        )}
 
         {/* ── Header ─────────────────────────────────────── */}
-        {/* The header is the highest layer on the page: a brighter surface,
-            a lit top edge and a shadow that separates it from the grid it
-            scrolls over. */}
-        <header className={`sticky top-0 z-20 border-b px-4 py-2.5 backdrop-blur-md md:px-6 ${
-          isDark ? "border-white/20" : "border-slate-300"
+        {/* The header is the highest layer on the page: a darker glass bar
+            with the gold underline from the site artwork. */}
+        <header className={`sticky top-0 z-20 px-4 py-2.5 backdrop-blur-md md:px-6 ${
+          isDark ? "vx-header-dark border-b-2" : "border-b border-slate-300 bg-white/95 shadow-[0_1px_0_rgba(255,255,255,0.9)_inset,0_4px_18px_rgba(15,23,42,0.12)]"
         }`}
-          style={isDark ? {
-            background: "linear-gradient(135deg, rgba(26,31,42,0.97) 0%, rgba(20,25,34,0.97) 45%, rgba(24,29,39,0.97) 100%)",
-            boxShadow: "0 1px 0 rgba(255,255,255,0.10) inset, 0 6px 28px rgba(0,0,0,0.75)",
-          } : {
-            background: "rgba(255,255,255,0.96)",
-            boxShadow: "0 1px 0 rgba(255,255,255,0.9) inset, 0 4px 18px rgba(15,23,42,0.12)",
-          }}
         >
           <div className="flex items-center gap-3 flex-wrap">
             {/* Logo + site name */}
@@ -1149,7 +1140,9 @@ export default function SecureDashboardApp() {
               <img
                 src={HEADER_LOGO_PATH}
                 alt="Vortex"
-                className="h-14 w-auto flex-shrink-0 object-contain drop-shadow-[0_0_10px_rgba(100,120,255,0.55)]"
+                className={`h-14 w-auto flex-shrink-0 object-contain ${
+                  isDark ? "drop-shadow-[0_0_10px_rgba(217,165,33,0.55)]" : "drop-shadow-[0_0_10px_rgba(100,120,255,0.55)]"
+                }`}
               />
               <div className="min-w-0 leading-tight">
                 <div className="flex items-center gap-2">

@@ -44,12 +44,28 @@ const admin = createClient(supabaseUrl, serviceKey, {
 });
 
 // ── HTTP helpers ────────────────────────────────────────────────
+function isAllowedOrigin(origin: string | null): boolean {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const host = u.hostname;
+    if (host === "localhost" || host === "127.0.0.1") return true;
+    // Production site + any subdomain, plus Cloudflare preview deployments.
+    return host === "pntr.dev" || host.endsWith(".pntr.dev")
+      || host.endsWith(".pages.dev") || host.endsWith(".workers.dev");
+  } catch {
+    return false;
+  }
+}
+
 function corsHeaders(origin: string | null) {
-  const allowed = origin === "https://beshoy.pntr.dev" || origin === "http://localhost:5173";
+  const allowed = isAllowedOrigin(origin);
   return {
     "Access-Control-Allow-Origin": allowed ? origin! : "https://beshoy.pntr.dev",
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-watchdog-secret",
     "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+    "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
 }
@@ -152,6 +168,131 @@ async function providerStop(apiKey: string, providerId: string): Promise<boolean
     return res.ok || [404, 409, 410].includes(res.status);
   } catch {
     return false;
+  }
+}
+
+// ── Session setup (URL + cookies + auto scripts) via CDP ────────
+// Applied once right after the provider creates the browser, server-side.
+// The user never sees or types any of this.
+type SessionSetup = { startUrl: string | null; cookieRaw: string | null; scripts: string[] };
+
+async function getSessionSetup(): Promise<SessionSetup> {
+  const { data } = await admin.from("browser_settings")
+    .select("start_url, cookies_encrypted").eq("id", 1).maybeSingle();
+  const { data: scripts } = await admin.from("browser_auto_scripts")
+    .select("code").eq("is_enabled", true).order("created_at", { ascending: true });
+  let cookieRaw: string | null = null;
+  if (data?.cookies_encrypted) {
+    try { cookieRaw = await decryptKey(data.cookies_encrypted); } catch { cookieRaw = null; }
+  }
+  return {
+    startUrl: data?.start_url?.trim() || null,
+    cookieRaw,
+    scripts: (scripts ?? []).map((s: { code: string }) => s.code).filter((c) => typeof c === "string" && c.trim()),
+  };
+}
+
+type CdpCookie = Record<string, unknown>;
+
+function normalizeCookies(raw: string, url: string): CdpCookie[] {
+  raw = (raw || "").trim();
+  if (!raw) return [];
+  const out: CdpCookie[] = [];
+  const sameSiteMap: Record<string, string> = {
+    no_restriction: "None", none: "None", lax: "Lax", strict: "Strict", unspecified: "Lax",
+  };
+  if (raw[0] === "[" || raw[0] === "{") {
+    let data: unknown = JSON.parse(raw);
+    if (!Array.isArray(data)) data = (data as { cookies?: unknown })?.cookies ?? [data];
+    for (const c of (data as Array<Record<string, unknown>>)) {
+      if (!c || !c.name) continue;
+      const ck: CdpCookie = { name: String(c.name), value: String(c.value ?? "") };
+      if (c.domain) {
+        ck.domain = String(c.domain);
+        ck.path = typeof c.path === "string" && c.path ? c.path : "/";
+      } else if (url) {
+        ck.url = url;
+      } else {
+        continue; // no domain and no start page to bind the cookie to
+      }
+      const exp = c.expires ?? c.expirationDate;
+      if (typeof exp === "number" && exp > 0) ck.expires = exp;
+      if ("httpOnly" in c) ck.httpOnly = Boolean(c.httpOnly);
+      if ("secure" in c) ck.secure = Boolean(c.secure);
+      const ss = String(c.sameSite ?? "").toLowerCase();
+      if (sameSiteMap[ss]) ck.sameSite = sameSiteMap[ss];
+      out.push(ck);
+    }
+  } else {
+    for (const part of raw.split(";")) {
+      const i = part.indexOf("=");
+      if (i > 0) {
+        const name = part.slice(0, i).trim();
+        const value = part.slice(i + 1).trim();
+        if (!name) continue;
+        const ck: CdpCookie = { name, value };
+        if (url) ck.url = url; else continue;
+        out.push(ck);
+      }
+    }
+  }
+  return out;
+}
+
+async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup): Promise<void> {
+  const wantsWork = !!setup.startUrl || !!setup.cookieRaw?.trim() || setup.scripts.length > 0;
+  if (!wantsWork || !cdpUrl) return;
+  const ws = new WebSocket(cdpUrl);
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("CDP connect timeout")), 12_000);
+    ws.onopen = () => { clearTimeout(t); resolve(); };
+    ws.onerror = () => { clearTimeout(t); reject(new Error("CDP connection failed")); };
+  });
+  let seq = 0;
+  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(String(ev.data));
+      if (msg?.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id)!;
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message ?? "CDP error"));
+        else p.resolve(msg.result);
+      }
+    } catch { /* ignore non-JSON frames */ }
+  };
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
+    new Promise<Record<string, any>>((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      const payload: Record<string, unknown> = { id, method, params };
+      if (sessionId) payload.sessionId = sessionId;
+      ws.send(JSON.stringify(payload));
+      setTimeout(() => {
+        if (pending.delete(id)) reject(new Error(`CDP ${method} timeout`));
+      }, 10_000);
+    });
+  try {
+    const targets = await send("Target.getTargets");
+    let targetId = (targets.targetInfos ?? []).find((t: { type?: string }) => t.type === "page")?.targetId;
+    if (!targetId) {
+      const created = await send("Target.createTarget", { url: "about:blank" });
+      targetId = created.targetId;
+    }
+    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
+    await send("Page.enable", {}, sessionId).catch(() => {});
+    const startUrl = setup.startUrl ?? "";
+    const cookies = normalizeCookies(setup.cookieRaw ?? "", startUrl);
+    if (cookies.length) {
+      await send("Network.enable", {}, sessionId).catch(() => {});
+      await send("Network.setCookies", { cookies }, sessionId);
+    }
+    for (const source of setup.scripts) {
+      await send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId).catch(() => {});
+    }
+    if (startUrl) await send("Page.navigate", { url: startUrl }, sessionId);
+  } finally {
+    try { ws.close(); } catch { /* already closed */ }
   }
 }
 
@@ -359,6 +500,15 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   }
   if (!browser) throw new Error(`Could not start a session: ${lastErr || "no usable keys"}`);
 
+  // Apply the admin-managed setup automatically: preset start page,
+  // cookies and JS runs on every session. Best-effort — a setup hiccup
+  // must never block the user's session from starting.
+  try {
+    await applySessionSetup(browser.cdp_url, await getSessionSetup());
+  } catch (e) {
+    console.error("smart-browser setup failed:", e instanceof Error ? e.message : String(e));
+  }
+
   const startsAt = new Date();
   const expiresAt = new Date(startsAt.getTime() + durationMin * 60_000);
   const { data: session, error } = await admin.from("browser_sessions").insert({
@@ -428,6 +578,12 @@ async function handle(req: Request) {
 
   const path = routePath(req);
   const method = req.method;
+
+  // Health probe — lets the admin panel / deployment check confirm the
+  // function is live without needing any credentials.
+  if (path === "/health" && method === "GET") {
+    return json({ ok: true, service: "smart-browser" }, 200, origin);
+  }
 
   // Watchdog route — shared-secret auth, no user JWT.
   if (path === "/sweep" && method === "POST") {
@@ -512,6 +668,96 @@ async function handle(req: Request) {
         const { data, error } = await admin.from("browser_settings").upsert({ id: 1, ...patch }, { onConflict: "id" }).select("*").single();
         if (error) throw error;
         return json({ ok: true, settings: data }, 200, origin);
+      }
+    }
+
+    // SESSION SETUP — preset start page, cookies and auto-run scripts.
+    // Cookies are write-only from the admin panel (encrypted at rest);
+    // the GET only reports whether cookies exist and a short hint.
+    if (path === "/admin/setup" && method === "GET") {
+      const { data, error } = await admin.from("browser_settings")
+        .select("start_url, cookies_encrypted, cookies_hint").eq("id", 1).maybeSingle();
+      if (error) throw error;
+      const { data: scripts, error: se } = await admin.from("browser_auto_scripts")
+        .select("id, name, code, is_enabled, created_at, updated_at").order("created_at", { ascending: true });
+      if (se) throw se;
+      return json({
+        ok: true,
+        setup: {
+          start_url: data?.start_url ?? "",
+          has_cookies: !!data?.cookies_encrypted,
+          cookies_hint: data?.cookies_hint ?? "",
+          scripts: scripts ?? [],
+        },
+      }, 200, origin);
+    }
+    if (path === "/admin/setup" && method === "PUT") {
+      const input = await bodyJson(req);
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (typeof input.start_url === "string") {
+        const u = input.start_url.trim();
+        if (u && !/^https?:\/\/\S+$/i.test(u)) return json({ ok: false, error: "start_url must start with http:// or https://" }, 400, origin);
+        patch.start_url = u || null;
+      }
+      if (typeof input.cookies === "string") {
+        const c = input.cookies.trim();
+        if (c) {
+          patch.cookies_encrypted = await encryptKey(c);
+          patch.cookies_hint = `${c.length} chars saved`;
+        } else {
+          patch.cookies_encrypted = null;
+          patch.cookies_hint = null;
+        }
+      }
+      if (input.clear_cookies === true) {
+        patch.cookies_encrypted = null;
+        patch.cookies_hint = null;
+      }
+      if (Object.keys(patch).length === 1) return json({ ok: false, error: "Nothing to update" }, 400, origin);
+      const { error } = await admin.from("browser_settings").upsert({ id: 1, ...patch }, { onConflict: "id" });
+      if (error) throw error;
+      return json({ ok: true }, 200, origin);
+    }
+
+    // AUTO SCRIPTS — JS injected into every new page of every session
+    if (path === "/admin/scripts" && method === "GET") {
+      const { data, error } = await admin.from("browser_auto_scripts")
+        .select("id, name, code, is_enabled, created_at, updated_at").order("created_at", { ascending: true });
+      if (error) throw error;
+      return json({ ok: true, scripts: data ?? [] }, 200, origin);
+    }
+    if (path === "/admin/scripts" && method === "POST") {
+      const input = await bodyJson(req);
+      const code = String(input.code ?? "").trim();
+      const name = String(input.name ?? "").trim() || "script";
+      if (!code) return json({ ok: false, error: "code is required" }, 400, origin);
+      const { data, error } = await admin.from("browser_auto_scripts")
+        .insert({ name: name.slice(0, 80), code, is_enabled: input.is_enabled !== false })
+        .select("id, name, code, is_enabled").single();
+      if (error) throw error;
+      return json({ ok: true, script: data }, 200, origin);
+    }
+    const scriptMatch = path.match(/^\/admin\/scripts\/([^/]+)$/);
+    if (scriptMatch) {
+      const id = scriptMatch[1];
+      if (method === "PUT" || method === "PATCH") {
+        const input = await bodyJson(req);
+        const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+        if (typeof input.name === "string") patch.name = input.name.trim().slice(0, 80) || "script";
+        if (typeof input.code === "string") {
+          if (!input.code.trim()) return json({ ok: false, error: "code cannot be empty" }, 400, origin);
+          patch.code = input.code.trim();
+        }
+        if (typeof input.is_enabled === "boolean") patch.is_enabled = input.is_enabled;
+        if (Object.keys(patch).length === 1) return json({ ok: false, error: "Nothing to update" }, 400, origin);
+        const { error } = await admin.from("browser_auto_scripts").update(patch).eq("id", id);
+        if (error) throw error;
+        return json({ ok: true }, 200, origin);
+      }
+      if (method === "DELETE") {
+        const { error } = await admin.from("browser_auto_scripts").delete().eq("id", id);
+        if (error) throw error;
+        return json({ ok: true }, 200, origin);
       }
     }
 

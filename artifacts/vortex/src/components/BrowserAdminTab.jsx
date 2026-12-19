@@ -27,27 +27,44 @@ async function authHeaders(extra = {}) {
   return { ...extra, Authorization: `Bearer ${token}` };
 }
 
+// fetch() rejects with a bare TypeError ("Failed to fetch") whenever the
+// request never reaches a CORS-compliant server — typically because the
+// `smart-browser` Edge Function is not deployed yet (a 404 on the OPTIONS
+// preflight fails the whole request) or CORS blocks the origin. Turn that
+// into an actionable message instead of a mystery.
+async function safeFetch(path, options) {
+  try {
+    return await fetch(`${SB_API_BASE}${path}`, options);
+  } catch (e) {
+    const err = new Error(
+      'تعذّر الاتصال بسيرفر Smart Browser (Failed to fetch) — الدالة smart-browser غالباً غير منشورة على Supabase أو إعدادات CORS مش سماح للدومين. راجع docs/smart-browser-setup.md ثم أعد المحاولة.'
+    );
+    err.cause = e;
+    throw err;
+  }
+}
+
 const api = {
   async get(path) {
-    return parseResponse(await fetch(`${SB_API_BASE}${path}`, { headers: await authHeaders() }));
+    return parseResponse(await safeFetch(path, { headers: await authHeaders() }));
   },
   async post(path, body) {
-    return parseResponse(await fetch(`${SB_API_BASE}${path}`, {
+    return parseResponse(await safeFetch(path, {
       method: 'POST', headers: await authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body ?? {}),
     }));
   },
   async put(path, body) {
-    return parseResponse(await fetch(`${SB_API_BASE}${path}`, {
+    return parseResponse(await safeFetch(path, {
       method: 'PUT', headers: await authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body ?? {}),
     }));
   },
   async patch(path, body) {
-    return parseResponse(await fetch(`${SB_API_BASE}${path}`, {
+    return parseResponse(await safeFetch(path, {
       method: 'PATCH', headers: await authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body ?? {}),
     }));
   },
   async del(path) {
-    return parseResponse(await fetch(`${SB_API_BASE}${path}`, { method: 'DELETE', headers: await authHeaders() }));
+    return parseResponse(await safeFetch(path, { method: 'DELETE', headers: await authHeaders() }));
   },
 };
 
@@ -100,7 +117,15 @@ function SettingsSection({ showToast }) {
     finally { setSaving(false); }
   };
 
-  if (!s) return <Section title="Global Settings"><div className="text-xs text-slate-500">Loading…</div><ErrorBox message={error} /></Section>;
+  if (!s) return (
+    <Section title="Global Settings">
+      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+        {error ? <span>تعذّر تحميل الإعدادات</span> : <span>Loading…</span>}
+        {error && <button onClick={load} className={btnGhost}>↻ إعادة المحاولة</button>}
+      </div>
+      <ErrorBox message={error} />
+    </Section>
+  );
 
   return (
     <Section title="Global Settings" desc="أقصى مدة للجلسة والحد الأقصى للجلسات على الموقع كله.">
@@ -129,6 +154,179 @@ function SettingsSection({ showToast }) {
         </p>
       </div>
       <button onClick={save} disabled={saving} className={`mt-3 ${btnGreen}`}>{saving ? '↻ Saving…' : '💾 Save Settings'}</button>
+      <ErrorBox message={error} />
+    </Section>
+  );
+}
+
+// ── 1b. Session setup — preset page, cookies, auto-run scripts ─────────────
+function SessionSetupSection({ showToast }) {
+  const [startUrl, setStartUrl] = useState('');
+  const [hasCookies, setHasCookies] = useState(false);
+  const [cookiesHint, setCookiesHint] = useState('');
+  const [cookiesInput, setCookiesInput] = useState('');
+  const [scripts, setScripts] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newCode, setNewCode] = useState('');
+  const [editing, setEditing] = useState(null); // { id, name, code }
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api.get('/admin/setup');
+      setStartUrl(d.setup?.start_url ?? '');
+      setHasCookies(!!d.setup?.has_cookies);
+      setCookiesHint(d.setup?.cookies_hint ?? '');
+      setScripts(d.setup?.scripts ?? []);
+      setError('');
+    } catch (e) { setError(e.message); }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const saveSetup = async () => {
+    setSaving(true); setError('');
+    try {
+      await api.put('/admin/setup', {
+        start_url: startUrl.trim(),
+        ...(cookiesInput.trim() ? { cookies: cookiesInput.trim() } : {}),
+      });
+      setCookiesInput('');
+      showToast('Session setup saved ✓');
+      load();
+    } catch (e) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  const clearCookies = async () => {
+    if (!confirm('Remove the stored cookies? Sessions will open without them.')) return;
+    try { await api.put('/admin/setup', { clear_cookies: true }); showToast('Cookies removed'); load(); }
+    catch (e) { setError(e.message); }
+  };
+
+  const addScript = async () => {
+    setBusy(true); setError('');
+    try {
+      await api.post('/admin/scripts', { name: newName.trim() || 'script', code: newCode });
+      setNewName(''); setNewCode('');
+      showToast('Script added — runs on every new page ✓');
+      load();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const saveScript = async (s) => {
+    setBusy(true); setError('');
+    try {
+      await api.patch(`/admin/scripts/${s.id}`, { name: editing.name, code: editing.code, is_enabled: s.is_enabled });
+      setEditing(null);
+      showToast('Script saved ✓');
+      load();
+    } catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+
+  const toggleScript = async (s) => {
+    try { await api.patch(`/admin/scripts/${s.id}`, { is_enabled: !s.is_enabled }); load(); }
+    catch (e) { setError(e.message); }
+  };
+
+  const removeScript = async (s) => {
+    if (!confirm(`Delete script "${s.name}"?`)) return;
+    try { await api.del(`/admin/scripts/${s.id}`); showToast('Script deleted'); load(); }
+    catch (e) { setError(e.message); }
+  };
+
+  const areaCls = 'w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-[12px] leading-relaxed text-slate-200 outline-none focus:border-emerald-500/40';
+
+  return (
+    <Section title="Session Setup (Auto)" desc="كل ده بيتطبق لوحده على كل جلسة — المستخدم مش بيكتب لينك ولا كوكيز ولا كود.">
+      {/* Start page */}
+      <div>
+        <label className="mb-1 block text-[11px] font-bold text-slate-500">الصفحة اللي تفتح تلقائياً في كل جلسة (Start URL)</label>
+        <input type="text" value={startUrl} placeholder="https://example.com"
+          onChange={(e) => setStartUrl(e.target.value)} className={inputCls} dir="ltr" />
+      </div>
+
+      {/* Cookies */}
+      <div className="mt-3">
+        <label className="mb-1 flex items-center gap-2 text-[11px] font-bold text-slate-500">
+          الكوكيز (Cookie JSON من Cookie-Editor أو صيغة a=1; b=2)
+          {hasCookies && <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-400">محفوظة ومشفرة ✓ {cookiesHint}</span>}
+        </label>
+        <textarea rows={3} value={cookiesInput} dir="ltr"
+          onChange={(e) => setCookiesInput(e.target.value)} className={areaCls}
+          placeholder={hasCookies ? 'اتركه فاضي للإبقاء على المحفوظ — او الصق كوكيز جديدة للاستبدال' : 'الصق الكوكيز هنا (هتتطبق تلقائياً على كل جلسة)'} />
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button onClick={saveSetup} disabled={saving} className={btnGreen}>{saving ? '↻ Saving…' : '💾 Save Setup'}</button>
+          {hasCookies && (
+            <button onClick={clearCookies} className="rounded-xl border border-red-500/25 bg-red-500/8 px-3 py-2 text-sm text-red-400 hover:bg-red-500/15">
+              مسح الكوكيز
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Auto scripts */}
+      <div className="mt-5 border-t border-white/8 pt-4">
+        <h4 className="text-[12px] font-black text-slate-200">أكواد الأدوات التلقائية (JS)</h4>
+        <p className="mb-2 mt-0.5 text-[11px] text-slate-500">
+          كل سكربت هنا بيتحقن في كل صفحة جديدة في كل جلسة — زي أدوات الـ bookmarklet. المتغير <code className="text-emerald-400">return</code> مسموح.
+        </p>
+
+        <div className="space-y-2">
+          {scripts.map((s) => {
+            const isEditing = editing?.id === s.id;
+            return (
+              <div key={s.id} className={`rounded-xl border px-3 py-2.5 ${
+                s.is_enabled ? 'border-emerald-500/20 bg-emerald-500/5' : 'border-white/8 bg-white/[0.02] opacity-75'
+              }`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`h-2 w-2 rounded-full ${s.is_enabled ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                  <span className="min-w-[100px] flex-1 text-sm font-bold text-slate-100">{s.name}</span>
+                  <button onClick={() => toggleScript(s)} className={btnGhost}>{s.is_enabled ? '⏸ Disable' : '▶ Enable'}</button>
+                  <button onClick={() => setEditing(isEditing ? null : { id: s.id, name: s.name, code: s.code })} className={btnGhost}>
+                    {isEditing ? 'Cancel' : '✎ Edit'}
+                  </button>
+                  <button onClick={() => removeScript(s)} className="rounded-xl border border-red-500/25 bg-red-500/8 px-3 py-2 text-sm text-red-400 hover:bg-red-500/15">🗑</button>
+                </div>
+                {isEditing ? (
+                  <div className="mt-2 space-y-2">
+                    <input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                      className={inputCls} placeholder="اسم السكربت" />
+                    <textarea rows={5} dir="ltr" value={editing.code}
+                      onChange={(e) => setEditing({ ...editing, code: e.target.value })} className={areaCls} />
+                    <button onClick={() => saveScript(s)} disabled={busy} className={btnGreen}>
+                      {busy ? '↻ Saving…' : '💾 Save Script'}
+                    </button>
+                  </div>
+                ) : (
+                  <pre className="mt-1.5 max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black/30 px-2 py-1.5 font-mono text-[11px] text-slate-400" dir="ltr">{s.code}</pre>
+                )}
+              </div>
+            );
+          })}
+          {scripts.length === 0 && (
+            <div className="rounded-xl border border-dashed border-white/10 px-4 py-4 text-center text-xs text-slate-600">
+              مفيش أكواد تلقائية لسه.
+            </div>
+          )}
+        </div>
+
+        <div className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
+          <div className="grid gap-2 sm:grid-cols-[180px_1fr]">
+            <input value={newName} onChange={(e) => setNewName(e.target.value)} className={inputCls} placeholder="اسم السكربت" />
+            <textarea rows={4} dir="ltr" value={newCode} onChange={(e) => setNewCode(e.target.value)}
+              className={areaCls} placeholder="// JS يتشغل في كل صفحة جديدة&#10;document.body.style.zoom = '0.9';" />
+          </div>
+          <button onClick={addScript} disabled={busy || !newCode.trim()} className={`mt-2 ${btnGreen}`}>
+            {busy ? '…' : '➕ Add Script'}
+          </button>
+        </div>
+      </div>
+
       <ErrorBox message={error} />
     </Section>
   );
@@ -580,6 +778,7 @@ export default function BrowserAdminTab({ showToast }) {
   return (
     <div className="space-y-5">
       <SettingsSection showToast={showToast} />
+      <SessionSetupSection showToast={showToast} />
       <KeysSection showToast={showToast} />
       <PlansSection showToast={showToast} />
       <LimitsSection showToast={showToast} />

@@ -129,11 +129,25 @@ export default function SmartBrowserModal({ onClose, closeLabel }) {
     setStarting(true);
     setError("");
     setNotice("");
+    // Open the viewer tab immediately so popup blockers allow it; it is
+    // pointed at the session's live view once the server answers. The
+    // preset start page, cookies and auto scripts are applied server-side.
+    let popup = null;
+    try { popup = window.open("", "_blank"); } catch { popup = null; }
     try {
-      await api.post("/start", { country });
+      const res = await api.post("/start", { country });
       await load(true);
-      setNotice("Session started ✓");
+      const liveUrl = res?.session?.live_url;
+      if (liveUrl && popup) {
+        try { popup.opener = null; } catch { /* cross-origin */ }
+        popup.location.href = liveUrl;
+        setNotice("تم تشغيل الجلسة وفتحها في تبويب جديد ✓");
+      } else {
+        if (popup) { try { popup.close(); } catch { /* ignore */ } }
+        setNotice(liveUrl ? "Session started ✓" : "Session started ✓ — اضغط ↗ فتح لعرض الشاشة");
+      }
     } catch (e) {
+      if (popup) { try { popup.close(); } catch { /* ignore */ } }
       setError(e.message);
     } finally {
       setStarting(false);
