@@ -424,3 +424,56 @@ button[class*="border"]:not([class*="bg-blue"]):not([class*="bg-amber"]):not([cl
   .vortex-mascot-float { animation: none; }
   * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+
+/* ─────────────────────────────────────────────────────────────────────
+   VORTEX BACKDROP
+   Shared atmospheric background for the dashboard and every tool surface.
+   The image stays local so Cloudflare Pages can cache it with the build.
+   ───────────────────────────────────────────────────────────────────── */
+html {
+  background: #070b0e url('/vortex-background.png') center center / cover fixed no-repeat;
+}
+
+body {
+  background: #070b0e url('/vortex-background.png') center center / cover fixed no-repeat;
+}
+
+#root {
+  background: transparent;
+}
+
+/* Full-screen shells expose the shared backdrop instead of painting an
+   opaque rectangle over it. Nested cards and forms retain their own surfaces. */
+#root > div[class*="min-h-screen"][class*="w-full"],
+#root > div[class*="min-h-screen"][class*="flex"],
+#root > div[class*="min-h-0"][class*="w-full"][class*="flex-1"],
+#root > div[class*="fixed"][class*="inset-0"] > div[class*="min-h-0"][class*="w-full"],
+#root > div[class*="fixed"][class*="inset-0"] > div[class*="flex"][class*="min-h-0"] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* Tool pages are rendered in several independently-authored roots. These
+   selectors cover their common full-height shell classes, including inline
+   background styles, without changing modal cards inside them. */
+[class*="flex"][class*="min-h-0"][class*="w-full"][class*="flex-1"][class*="flex-col"],
+[class*="flex"][class*="min-h-0"][class*="w-full"][class*="flex-col"][class*="flex-1"] {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* Keep the dashboard's outer page and authentication screens atmospheric. */
+[class*="min-h-screen"][class*="w-full"][class*="bg-\\[\\#0a0c10\\\\]"],
+[class*="min-h-screen"][class*="w-full"][class*="bg-\\[\\#07090d\\\\]"],
+[class*="min-h-screen"][class*="flex"][class*="bg-\\[\\#0a0c10\\\\]"] {
+  background-color: transparent !important;
+}
+
+@media (max-width: 700px) {
+  html,
+  body {
+    background-position: 34% center;
+    background-attachment: scroll;
+  }
+}
