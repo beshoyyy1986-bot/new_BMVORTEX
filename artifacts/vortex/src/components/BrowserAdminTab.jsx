@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient.js';
+import { dateInputValue, fmtDate, fmtDateTime, timeLeftMs, toIsoOrNull } from '../lib/dates.js';
 
 // Admin control surface for the Smart Browser engine. Everything here
 // talks to the `smart-browser` Edge Function with the admin's JWT;
@@ -411,7 +412,7 @@ function KeysSection({ showToast }) {
               )}
             </div>
             <span className="text-[10px] text-slate-600">
-              {k.last_used_at ? `last used ${new Date(k.last_used_at).toLocaleString()}` : 'never used'}
+              {k.last_used_at ? `last used ${fmtDateTime(k.last_used_at)}` : 'never used'}
             </span>
             <button onClick={() => toggle(k)} className={btnGhost}>{k.is_active ? '⏸ Disable' : '▶ Enable'}</button>
             {k.last_error && <button onClick={() => clearError(k)} className={btnGhost}>Clear error</button>}
@@ -571,7 +572,7 @@ function LimitsSection({ showToast }) {
       o_quota_period: existing?.o_quota_period ?? '',
       o_max_sessions_period: existing?.o_max_sessions_period ?? '',
       o_allowed_countries: (existing?.o_allowed_countries ?? []).join(','),
-      expires_at: existing?.expires_at ? existing.expires_at.split('T')[0] : '',
+      expires_at: dateInputValue(existing?.expires_at),
     });
   }, [selected, limits]);
 
@@ -590,7 +591,7 @@ function LimitsSection({ showToast }) {
         o_allowed_countries: form.o_allowed_countries.trim()
           ? form.o_allowed_countries.split(',').map((c) => c.trim().toLowerCase()).filter(Boolean)
           : null,
-        expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
+        expires_at: toIsoOrNull(form.expires_at),
       });
       showToast('Limits saved ✓');
       load();
@@ -680,7 +681,7 @@ function LimitsSection({ showToast }) {
                 <span>خطة: {l.plan_name || '—'}</span>
                 {l.o_max_concurrent != null && <span>· {l.o_max_concurrent} جلسة</span>}
                 {l.o_max_session_min != null && <span>· {l.o_max_session_min}د</span>}
-                {l.expires_at && <span>· ينتهي {new Date(l.expires_at).toLocaleDateString()}</span>}
+                {l.expires_at && <span>· ينتهي {fmtDate(l.expires_at)}</span>}
               </button>
             );
           })}
@@ -726,7 +727,7 @@ function SessionsSection({ showToast }) {
 
   const row = (s, isActive) => {
     const remaining = isActive
-      ? Math.max(0, Math.round((new Date(s.expires_at).getTime() - Date.now()) / 60000))
+      ? Math.max(0, Math.round(timeLeftMs(s.expires_at) / 60000))
       : null;
     return (
       <div key={s.id} className={`flex flex-wrap items-center gap-3 rounded-xl border px-4 py-2.5 ${
@@ -735,7 +736,7 @@ function SessionsSection({ showToast }) {
         <div className="min-w-[160px] flex-1">
           <div className="text-sm font-bold text-slate-100">{s.user_label}</div>
           <div className="text-[10px] text-slate-500">
-            {s.country?.toUpperCase()} · مفتاح: {s.key_label || '—'} · بدأت {new Date(s.started_at).toLocaleString()}
+            {s.country?.toUpperCase()} · مفتاح: {s.key_label || '—'} · بدأت {fmtDateTime(s.started_at)}
           </div>
         </div>
         {isActive ? (

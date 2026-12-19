@@ -4,6 +4,7 @@ import { useLang } from '../i18n.jsx';
 import { supabase } from '../lib/supabaseClient.js';
 import { ALL_TOOL_TYPES, TOOL_LABELS, PLAN_DEFAULTS } from '../lib/tools.js';
 import BrowserAdminTab from './BrowserAdminTab.jsx';
+import { addDaysIso, dateInputValue, fmtDate, parseDate, toIsoOrNull } from '../lib/dates.js';
 
 // A user is treated as online when their heartbeat landed within this window.
 // SecureDashboardApp polls on a shorter interval, so one missed beat is fine.
@@ -21,7 +22,7 @@ function formatLastSeen(iso) {
   if (hours < 24) return { online: false, text: `${hours}h ago` };
   const days = Math.floor(hours / 24);
   if (days < 30) return { online: false, text: `${days}d ago` };
-  return { online: false, text: new Date(iso).toLocaleDateString() };
+  return { online: false, text: fmtDate(iso) };
 }
 
 const PLAN_COLORS = {
@@ -30,12 +31,6 @@ const PLAN_COLORS = {
   basic:      'text-green-400 bg-green-400/10 border-green-400/25',
   none:       'text-slate-500 bg-slate-500/10 border-slate-500/25',
 };
-
-function addDays(date, days) {
-  const d = date ? new Date(date) : new Date();
-  d.setDate(d.getDate() + days);
-  return d.toISOString();
-}
 
 // ── Toast notification ────────────────────────────────────────────────────────
 function Toast({ message, type, onDone }) {
@@ -253,18 +248,17 @@ function UserCard({ user, onUpdate, onDelete, onRefresh, showToast }) {
   const [expanded, setExpanded] = useState(false);
   const [saving, setSaving]     = useState(false);
   const [localTools, setLocalTools] = useState(user.allowed_types || []);
-  const [localExpiry, setLocalExpiry] = useState(
-    user.subscription_expires_at ? user.subscription_expires_at.split('T')[0] : ''
-  );
+  const [localExpiry, setLocalExpiry] = useState(dateInputValue(user.subscription_expires_at));
   const [extendDays, setExtendDays] = useState('');
 
   // Sync if parent updates
   useEffect(() => {
     setLocalTools(user.allowed_types || []);
-    setLocalExpiry(user.subscription_expires_at ? user.subscription_expires_at.split('T')[0] : '');
+    setLocalExpiry(dateInputValue(user.subscription_expires_at));
   }, [user.allowed_types, user.subscription_expires_at]);
 
-  const expired = user.subscription_expires_at && new Date(user.subscription_expires_at) < new Date();
+  const expiryDate = parseDate(user.subscription_expires_at);
+  const expired = expiryDate && expiryDate < new Date();
   const seen = formatLastSeen(user.last_seen_at);
 
   async function act(fn, successMsg) {
@@ -291,8 +285,7 @@ function UserCard({ user, onUpdate, onDelete, onRefresh, showToast }) {
   const handleSaveExpiry = () =>
     act(async () => {
       if (isOwner) throw new Error('Owner subscription cannot be changed from the admin panel');
-      const val = localExpiry || null;
-      const iso = val ? new Date(val).toISOString() : null;
+      const iso = toIsoOrNull(localExpiry);
       await api.patch(`/user/${user.id}`, { subscription_expires_at: iso });
       onUpdate(user.id, { subscription_expires_at: iso });
     }, 'Expiry saved ✓');
@@ -301,8 +294,8 @@ function UserCard({ user, onUpdate, onDelete, onRefresh, showToast }) {
     act(async () => {
       if (isOwner) throw new Error('Owner subscription cannot be extended from the admin panel');
       const days = Number(extendDays);
-      if (!days || days < 1) throw new Error('Enter a valid number of days');
-      const newExpiry = addDays(user.subscription_expires_at, days);
+      if (!Number.isFinite(days) || days < 1) throw new Error('Enter a valid number of days');
+      const newExpiry = addDaysIso(user.subscription_expires_at, days);
       await api.patch(`/user/${user.id}`, { subscription_expires_at: newExpiry });
       onUpdate(user.id, { subscription_expires_at: newExpiry });
       setExtendDays('');
@@ -393,7 +386,7 @@ function UserCard({ user, onUpdate, onDelete, onRefresh, showToast }) {
             </span>
             {user.subscription_expires_at && (
               <span className="text-slate-500">
-                expires {new Date(user.subscription_expires_at).toLocaleDateString()}
+                expires {fmtDate(user.subscription_expires_at)}
               </span>
             )}
             {seen && (
@@ -958,7 +951,7 @@ const AdminPanel = ({ onClose, isOwner = false }) => {
                       }`}>{ticket.priority}</span>
                     </div>
                     <p className="text-xs text-slate-500 mb-2">
-                      {ticket.email} · {new Date(ticket.created_at).toLocaleDateString()}
+                      {ticket.email} · {fmtDate(ticket.created_at)}
                     </p>
                     <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">{ticket.message}</p>
                   </div>

@@ -101,6 +101,19 @@ async function handle(req: Request) {
     const rejected = Object.keys(input).filter((key) => !Object.keys(patch).includes(key));
     if (rejected.length) return json({ ok: false, error: `Field(s) not editable: ${rejected.join(", ")}` }, 400, origin);
     if (!Object.keys(patch).length) return json({ ok: false, error: "No editable fields supplied" }, 400, origin);
+    // Never store an unparseable expiry: invalid dates crashed the admin UI
+    // with "Invalid time value" whenever the user record was rendered/extended.
+    if (Object.prototype.hasOwnProperty.call(patch, "subscription_expires_at")) {
+      const raw = patch.subscription_expires_at;
+      if (raw === null || raw === "") {
+        patch.subscription_expires_at = null;
+      } else {
+        const d = new Date(String(raw));
+        if (Number.isNaN(d.getTime()))
+          return json({ ok: false, error: "subscription_expires_at is not a valid date" }, 400, origin);
+        patch.subscription_expires_at = d.toISOString();
+      }
+    }
     const { error } = await adminClient.from("profiles").update(patch).eq("id", id);
     if (error) throw error;
     return json({ ok: true }, 200, origin);

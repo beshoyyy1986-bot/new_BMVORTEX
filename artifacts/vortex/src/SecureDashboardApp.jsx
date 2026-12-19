@@ -24,7 +24,7 @@ const VortexCCToolsPage    = lazy(() => import("./components/VortexCCToolsPage.j
 const BmCreatorModal          = lazy(() => import("./components/BmCreatorModal.jsx"));
 const InviterUserModal        = lazy(() => import("./components/InviterUserModal.jsx"));
 const VortexMetaToolsModal    = lazy(() => import("./components/VortexMetaToolsModal.jsx"));
-const SmartBrowserModal       = lazy(() => import("./components/SmartBrowserModal.jsx"));
+const SmartBrowserPage        = lazy(() => import("./components/SmartBrowserPage.jsx"));
 const RemovePaymentModal      = lazy(() => import("./components/RemovePaymentModal.jsx"));
 const AddFundsModal           = lazy(() => import("./components/AddFundsModal.jsx"));
 const AddPrimaryModal         = lazy(() => import("./components/AddPrimaryModal.jsx"));
@@ -380,7 +380,6 @@ ToolPage.propTypes = { children: PropTypes.node };
 // ── Main app ──────────────────────────────────────────────────────
 export default function SecureDashboardApp() {
   const { t, lang, toggleLang, isArabic } = useLang();
-  const [theme, setTheme]         = useState("dark");
   const [session, setSession]     = useState(null);
   const [userInfo, setUserInfo]   = useState({ role: "user", plan: "none", allowed_types: [] });
   const [activeCard, setActiveCard] = useState(null);
@@ -409,13 +408,10 @@ export default function SecureDashboardApp() {
   // truth and the API server re-checks the same column on every admin call,
   // so nothing here is worth spoofing client-side.
   const SECURITY_LOCK_MARKER = "LOCKED";
-  const isDark = theme === "dark";
-
-  // ── Theme-aware class helpers ──────────────────────────────────
-  // `themeScope` switches the design tokens in index.css for the whole
-  // subtree. Only screens that actually honour the light/dark toggle get
-  // it — the tool pages are dark-only by design and must not inherit it.
-  const themeScope = isDark ? "" : "vx-light";
+  // The site is always rendered on the dark grid artwork with the black/gold
+  // header; the light theme (which hid the artwork) is no longer used.
+  const isDark = true;
+  const themeScope = "";
 
   const cls = {
     headerBorder: isDark ? "border-white/10"  : "border-slate-200",
@@ -1076,6 +1072,33 @@ export default function SecureDashboardApp() {
     );
   }
 
+  // ── Smart Browser - standalone full page ───────────────────
+  if (pathname === "/smart-browser") {
+    const allowed = userInfo.role === "admin" || userInfo.role === "owner" ||
+      unlockedTypes.includes("smart_browser");
+    if (!session || !allowed) {
+      return (
+        <AuthPageShell isDark={isDark} title="Smart Browser" subtitle="الأداة غير متاحة لهذا الحساب">
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-black/60 p-6 text-center">
+            <p className="mb-5 text-sm text-slate-400">
+              {session ? "مفيش صلاحية لاستخدام Smart Browser على حسابك." : "سجّل الدخول أولاً لفتح Smart Browser."}
+            </p>
+            <button type="button" onClick={() => navigateTo("/")} className={`rounded-xl border px-5 py-2.5 text-sm font-bold ${cls.btn}`}>
+              {t("back")}
+            </button>
+          </div>
+        </AuthPageShell>
+      );
+    }
+    return (
+      <div className="vx-grid-bg min-h-screen w-full text-white">
+        <Suspense fallback={<ChunkFallback />}>
+          <SmartBrowserPage onClose={() => navigateTo("/")} closeLabel={t("close")} />
+        </Suspense>
+      </div>
+    );
+  }
+
   // ── Admin page ─────────────────────────────────────────────────
   if (pathname === "/admin") {
     // Role comes from the profiles row, which the API server independently
@@ -1167,12 +1190,6 @@ export default function SecureDashboardApp() {
                 <span className={`me-1 ${cls.subtext}`}>{t("status")}:</span>
                 <span className={`font-bold ${isDark ? "text-slate-200" : "text-slate-700"}`}>{t("online")}</span>
               </div>
-
-              <button onClick={() => setTheme(p => p === "dark" ? "light" : "dark")}
-                title={isDark ? t("theme_light") : t("theme_dark")}
-                className={`rounded-xl border px-3 py-1.5 text-sm font-bold ${cls.btn}`}>
-                {isDark ? "☀️" : "🌙"}
-              </button>
 
               <button onClick={toggleLang}
                 className={`rounded-xl border px-3 py-1.5 text-xs font-bold ${cls.btn}`}>
@@ -1310,6 +1327,8 @@ export default function SecureDashboardApp() {
                       navigateTo("/cards");
                     } else if (card.type === "ads") {
                       navigateTo("/ads");
+                    } else if (card.type === "smart_browser") {
+                      navigateTo("/smart-browser");
                     } else {
                       setActiveCard(card);
                     }
@@ -1405,10 +1424,6 @@ export default function SecureDashboardApp() {
                 {activeCard.type === "proxy" ? (
                   <div className="flex min-h-0 w-full max-w-[1100px] justify-center">
                     <ProxyToolsModal onClose={() => setActiveCard(null)} closeLabel={t("close")} />
-                  </div>
-                ) : activeCard.type === "smart_browser" ? (
-                  <div className="flex min-h-0 w-full justify-center">
-                    <SmartBrowserModal onClose={() => setActiveCard(null)} closeLabel={t("close")} />
                   </div>
                 ) : activeCard.type === "paypal" ? (
                   <div className="flex min-h-0 w-full max-w-[1100px] justify-center">

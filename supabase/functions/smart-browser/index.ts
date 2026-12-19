@@ -442,8 +442,12 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   const settings = await getSettings();
   if (!settings.enabled) throw new Error("This tool is temporarily disabled");
 
-  const { data: profile } = await admin.from("profiles").select("is_frozen").eq("id", userId).maybeSingle();
+  const { data: profile } = await admin.from("profiles").select("is_frozen, role, allowed_types").eq("id", userId).maybeSingle();
   if (profile?.is_frozen) throw new Error("Your account is frozen");
+  const role = profile?.role;
+  const allowedTools = Array.isArray(profile?.allowed_types) ? profile.allowed_types : [];
+  if (role !== "admin" && role !== "owner" && !allowedTools.includes("smart_browser"))
+    throw new Error("Smart Browser is not enabled for your account");
 
   const country = String(input.country ?? "us").toLowerCase().slice(0, 2);
   if (!/^[a-z]{2}$/.test(country)) throw new Error("Invalid country code");
@@ -816,6 +820,14 @@ async function handle(req: Request) {
         for (const [inputKey, dbKey] of fields) {
           if (Object.prototype.hasOwnProperty.call(input, inputKey)) row[dbKey] = input[inputKey] ?? null;
         }
+        if (row.expires_at !== undefined && row.expires_at !== null && row.expires_at !== "") {
+          const d = new Date(String(row.expires_at));
+          if (Number.isNaN(d.getTime()))
+            return json({ ok: false, error: "expires_at is not a valid date" }, 400, origin);
+          row.expires_at = d.toISOString();
+        } else if (row.expires_at === "") {
+          row.expires_at = null;
+        }
         if (row.o_quota_period !== undefined && row.o_quota_period !== null &&
             !["daily", "monthly", "once"].includes(String(row.o_quota_period)))
           return json({ ok: false, error: "quota_period must be daily, monthly or once" }, 400, origin);
@@ -856,6 +868,24 @@ async function handle(req: Request) {
     return json({ ok: false, error: "Not found" }, 404, origin);
   }
 
+  // /stop also works from navigator.sendBeacon during page unload, where
+  // custom Authorization headers cannot be set. Accept the access token in
+  // the body as a fallback and verify it exactly like the header.
+  if (path === "/stop" && method === "POST") {
+    const input = await bodyJson(req);
+    const id = String(input.id ?? "");
+    if (!id) return json({ ok: false, error: "id is required" }, 400, origin);
+    const headerToken = req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
+    const token = headerToken || (typeof input.token === "string" ? input.token : "");
+    if (!token) return json({ ok: false, error: "Authorization header required" }, 401, origin);
+    const { data: { user: stopUser }, error: authError } = await admin.auth.getUser(token);
+    if (authError || !stopUser) return json({ ok: false, error: "Invalid or expired token" }, 401, origin);
+    const { data: stopProfile } = await admin.from("profiles").select("role").eq("id", stopUser.id).maybeSingle();
+    await runSweep().catch(() => {});
+    const result = await stopSession(id, stopUser.id, stopProfile?.role === "admin" || stopProfile?.role === "owner", "user");
+    return json({ ok: true, ...result }, 200, origin);
+  }
+
   // ── User routes ──
   const { user, profile } = await requireUser(req);
 
@@ -863,16 +893,6 @@ async function handle(req: Request) {
     const input = await bodyJson(req);
     const result = await startSession(user.id, input);
     return json({ ok: true, session: result }, 200, origin);
-  }
-
-  if (path === "/stop" && method === "POST") {
-    const input = await bodyJson(req);
-    const id = String(input.id ?? "");
-    if (!id) return json({ ok: false, error: "id is required" }, 400, origin);
-    // Opportunistic sweep keeps expired rows accounted for before we answer.
-    await runSweep().catch(() => {});
-    const result = await stopSession(id, user.id, profile?.role === "admin" || profile?.role === "owner", "user");
-    return json({ ok: true, ...result }, 200, origin);
   }
 
   if (path === "/mine" && method === "GET") {
