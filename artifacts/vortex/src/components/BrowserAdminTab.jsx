@@ -658,7 +658,11 @@ function LimitsSection({ showToast }) {
             </div>
             <div>
               <label className="mb-1 block text-[11px] font-bold text-slate-500">انتهاء الاشتراك</label>
-              <input type="date" value={form.expires_at} onChange={(e) => set('expires_at', e.target.value)} className={inputCls} />
+              {/* Text input, not the native date picker: typed values in
+                  DD/MM/YYYY or YYYY-MM-DD always register (the picker silently
+                  drops typed text in many browsers/locales). */}
+              <input type="text" dir="ltr" inputMode="numeric" placeholder="YYYY-MM-DD أو 31/12/2026"
+                value={form.expires_at} onChange={(e) => set('expires_at', e.target.value)} className={inputCls} />
             </div>
             <div className="col-span-2">
               <label className="mb-1 block text-[11px] font-bold text-slate-500">دول مسموحة (فاصل = , ) — فاضي = الكل</label>

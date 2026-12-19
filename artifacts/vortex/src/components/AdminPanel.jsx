@@ -453,8 +453,13 @@ function UserCard({ user, onUpdate, onDelete, onRefresh, showToast }) {
             <div>
               <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-slate-500">Expiry Date</label>
               <div className="flex gap-1.5">
-                <input type="date"
-                  className="flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-slate-200 outline-none focus:border-blue-500/40"
+                {/* Plain text input on purpose: the native date picker silently
+                    rejects typed values in many locales/browsers, which looked
+                    like "nothing can be entered". Accepts YYYY-MM-DD or
+                    DD/MM/YYYY (also DD-MM-YYYY / DD.MM.YYYY). */}
+                <input type="text" dir="ltr" inputMode="numeric"
+                  placeholder="YYYY-MM-DD أو 31/12/2026"
+                  className="flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-slate-200 outline-none focus:border-blue-500/40 placeholder:text-slate-600"
                   value={localExpiry}
                   onChange={e => setLocalExpiry(e.target.value)}
                 />

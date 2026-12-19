@@ -155,7 +155,12 @@ async function providerCreate(apiKey: string, opts: { country: string; timeoutMi
   const data = JSON.parse(text);
   const id = String(data.id ?? data.browser_id ?? "");
   if (!id) throw new Error("Provider returned no session id");
-  return { id, live_url: data.live_url, cdp_url: data.cdp_url };
+  // The provider API uses camelCase; accept snake_case too for safety.
+  return {
+    id,
+    live_url: data.liveUrl ?? data.live_url ?? null,
+    cdp_url: data.cdpUrl ?? data.cdp_url ?? undefined,
+  };
 }
 
 async function providerStop(apiKey: string, providerId: string): Promise<boolean> {
@@ -475,13 +480,18 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   if (limits.max_sessions_period !== null && summary.sessions_in_period >= limits.max_sessions_period)
     throw new Error("You reached the session limit for this period");
 
-  if (limits.quota_remaining !== null && limits.quota_remaining < 1)
+  if (summary.quota_remaining !== null && summary.quota_remaining < 1)
     throw new Error("You used all the minutes available for this period");
 
-  // Duration = min(per-user cap, global cap, remaining quota)
+  // Duration = min(per-user cap, global cap, remaining quota).
+  // NOTE: the remaining quota lives on `summary` (usageSummary), not on
+  // `limits` — reading limits.quota_remaining yielded undefined → NaN →
+  // an invalid expiry Date that crashed with "Invalid time value".
   let durationMin = Math.min(limits.max_session_min, settings.max_session_min);
-  if (limits.quota_remaining !== null) durationMin = Math.min(durationMin, Math.floor(limits.quota_remaining));
+  if (summary.quota_remaining !== null && Number.isFinite(summary.quota_remaining))
+    durationMin = Math.min(durationMin, Math.floor(summary.quota_remaining));
   durationMin = Math.max(1, Math.floor(durationMin));
+  if (!Number.isFinite(durationMin) || durationMin < 1) durationMin = 1;
 
   // Create on the platform, trying the least-loaded key first; on a
   // key-level failure (auth/quota/blocked) mark it and fall to the next.
@@ -515,6 +525,11 @@ async function startSession(userId: string, input: Record<string, unknown>) {
 
   const startsAt = new Date();
   const expiresAt = new Date(startsAt.getTime() + durationMin * 60_000);
+  if (Number.isNaN(expiresAt.getTime())) {
+    // Never leave an orphan provider browser behind on a calculation bug.
+    await providerStop(await decryptKey(keys.find((k) => k.id === usedKeyId)?.plain ?? ""), browser.id).catch(() => {});
+    throw new Error("Session duration could not be calculated — contact support");
+  }
   const { data: session, error } = await admin.from("browser_sessions").insert({
     user_id: userId,
     provider_id: browser.id,
@@ -526,7 +541,12 @@ async function startSession(userId: string, input: Record<string, unknown>) {
     started_at: startsAt.toISOString(),
     expires_at: expiresAt.toISOString(),
   }).select("*").single();
-  if (error) throw error;
+  if (error) {
+    // The provider browser exists but we have no row to track it — stop it
+    // right away so it cannot run unattended.
+    try { await providerStop(await decryptKey(keys.find((k) => k.id === usedKeyId)?.plain ?? ""), browser.id); } catch { /* best effort */ }
+    throw error;
+  }
 
   await admin.from("browser_api_keys").update({ last_used_at: new Date().toISOString() }).eq("id", usedKeyId);
 

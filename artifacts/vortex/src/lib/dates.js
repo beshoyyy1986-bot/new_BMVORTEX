@@ -8,7 +8,20 @@
 
 export function parseDate(value) {
   if (value === null || value === undefined || value === "") return null;
-  const d = value instanceof Date ? value : new Date(value);
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+  const s = String(value).trim();
+  if (!s) return null;
+  // Accept DD/MM/YYYY or DD-MM-YYYY explicitly — browsers parse slash dates
+  // inconsistently (US month-first vs. rest-of-world day-first), so never
+  // hand those to the native Date parser.
+  const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(s);
+  if (m) {
+    const day = Number(m[1]); const mon = Number(m[2]) - 1; const yr = Number(m[3]);
+    const dt = new Date(yr, mon, day);
+    if (Number.isNaN(dt.getTime()) || dt.getDate() !== day || dt.getMonth() !== mon) return null;
+    return dt;
+  }
+  const d = new Date(s);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
@@ -17,7 +30,7 @@ export function toIsoOrNull(value) {
   const s = String(value).trim();
   if (!s) return null;
   const d = parseDate(s);
-  if (!d) throw new Error("Invalid date value — تاريخ غير صالح");
+  if (!d) throw new Error("تاريخ غير صالح — اكتب بصيغة 2026-12-31 أو 31/12/2026");
   return d.toISOString();
 }
 
