@@ -113,31 +113,57 @@ body,
   overflow-x: hidden;
 }
 
+html {
+  background-color: #07090d;
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+}
+
 body {
   font-family: var(--vx-font-ui);
-  background-color: var(--vx-bg);
+  background-color: transparent;
   color: var(--vx-fg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
 }
 
-/* ─────────────────────────────────────────────────────────────────────
-   SITE BACKDROP — dark grid artwork + gold/teal glows.
-   Applied to the dark page shell; inner panels sit on it translucently so
-   the grid and the corner glows stay visible.
-   ───────────────────────────────────────────────────────────────────── */
-.vx-grid-bg {
-  background-color: #07090d;
-  background-image: url("/dark-grid-bg.png");
-  background-size: cover;
-  background-position: center top;
-  background-repeat: no-repeat;
-  background-attachment: fixed;
+/* The artwork is its own viewport layer. It must not become a background of
+   a scrolling shell or be clipped by a page container. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: #07090d url("/dark-grid-bg.png") center / cover no-repeat;
 }
+
+/* Route shells intentionally stay transparent: the independent fixed layer
+   above owns the artwork, while cards and controls retain their own opaque
+   or translucent surfaces. */
+.vx-grid-bg {
+  background-color: transparent;
+  background-image: none;
+}
+
+/* The available dashboard width decides the column count. A 220px minimum
+   gives roughly three columns on a tablet, four on a standard desktop, and
+   five or more on wider screens; the smaller mobile minimum keeps two
+   readable columns on common phones and collapses to one when very narrow. */
+.vx-dashboard-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 1rem;
+}
+
 @media (max-width: 640px) {
-  /* fixed backgrounds stutter on mobile Safari — scroll with the page */
-  .vx-grid-bg { background-attachment: scroll; }
+  .vx-dashboard-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  }
 }
 
 /* Dark header: black glass with the bright gold unterline from the artwork. */

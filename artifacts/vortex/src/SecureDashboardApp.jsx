@@ -1166,20 +1166,19 @@ export default function SecureDashboardApp() {
   return (
     <div dir={isArabic ? "rtl" : "ltr"}
       className={`min-h-screen w-full transition-colors duration-300 ${themeScope} ${
-        isDark ? "vx-grid-bg text-white" : "bg-[#e6eaf1] text-slate-900"
+        isDark ? "vx-grid-bg text-white" : "bg-transparent text-slate-900"
       }`}>
-      {/* The content column is lifted off the page with a visible edge and a
-          cast shadow, so the app reads as a surface sitting on a backdrop
-          rather than as one continuous flat field. */}
-      <div className={`relative mx-auto min-h-screen w-full max-w-[1600px] border-x ${
+      {/* Full-width, translucent page surface: the fixed artwork layer stays
+          independent behind it, and the dashboard uses the available width. */}
+      <div className={`relative min-h-screen w-full border-x ${
         isDark
           ? "border-white/15 bg-[#090b0f]/60 shadow-[0_0_80px_rgba(0,0,0,0.7)] backdrop-blur-[2px]"
-          : "border-slate-300 bg-white shadow-[0_0_60px_rgba(15,23,42,0.12)]"
+          : "border-slate-300 bg-white/75 shadow-[0_0_60px_rgba(15,23,42,0.12)] backdrop-blur-[2px]"
       }`}>
 
         {/* Background gradient — light theme only; dark theme shows the grid artwork */}
         {!isDark && (
-          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_10%,rgba(59,130,246,0.06),transparent_30%),linear-gradient(135deg,#ffffff,#f4f7fb_55%,#eaeff6)]" />
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_20%_10%,rgba(59,130,246,0.06),transparent_30%),linear-gradient(135deg,rgba(255,255,255,0.72),rgba(244,247,251,0.64)_55%,rgba(234,239,246,0.62))]" />
         )}
 
         {/* ── Header ─────────────────────────────────────── */}
@@ -1317,10 +1316,9 @@ export default function SecureDashboardApp() {
             </span>
           </div>
 
-          {/* Four across is the target layout at a normal desktop width, and
-              the column count is capped there — past 4 the cards only get
-              wider, never more numerous, so the logos stay a readable size. */}
-          <section className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+          {/* CSS Grid decides how many readable cards fit in the current
+              dashboard width; see .vx-dashboard-grid in index.css. */}
+          <section className="vx-dashboard-grid">
             {mainCards.map(card => {
               const unlocked = unlockedTypes.includes(card.type);
               const cardTitle = t(`card.${card.type}`);
