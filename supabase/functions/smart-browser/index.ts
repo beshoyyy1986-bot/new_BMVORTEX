@@ -14,6 +14,7 @@
 //    POST   /start                    user: start a session
 //    POST   /stop      {id}           user/admin: stop a session
 //    GET    /mine                     user: own sessions + quota summary
+//    PUT    /my-settings              user: save own start page + cookies
 //    POST   /sweep                    watchdog (x-watchdog-secret header)
 //    GET    /admin/keys               admin: list keys (encrypted, masked)
 //    POST   /admin/keys               admin: add {label, key}
@@ -194,6 +195,23 @@ async function getSessionSetup(): Promise<SessionSetup> {
     startUrl: data?.start_url?.trim() || null,
     cookieRaw,
     scripts: (scripts ?? []).map((s: { code: string }) => s.code).filter((c) => typeof c === "string" && c.trim()),
+  };
+}
+
+// Per-user setup (start page + cookies saved by the user themselves in the
+// side panel). Same encryption envelope as the provider keys. When present,
+// a user's values take priority over the admin-managed global defaults for
+// that user's own sessions.
+async function getUserSetup(userId: string): Promise<{ startUrl: string | null; cookieRaw: string | null }> {
+  const { data } = await admin.from("browser_user_settings")
+    .select("start_url, cookies_encrypted").eq("user_id", userId).maybeSingle();
+  let cookieRaw: string | null = null;
+  if (data?.cookies_encrypted) {
+    try { cookieRaw = await decryptKey(data.cookies_encrypted); } catch { cookieRaw = null; }
+  }
+  return {
+    startUrl: data?.start_url?.trim() || null,
+    cookieRaw: cookieRaw?.trim() || null,
   };
 }
 
@@ -514,11 +532,17 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   }
   if (!browser) throw new Error(`Could not start a session: ${lastErr || "no usable keys"}`);
 
-  // Apply the admin-managed setup automatically: preset start page,
-  // cookies and JS runs on every session. Best-effort — a setup hiccup
-  // must never block the user's session from starting.
+  // Apply the session setup automatically. The user's own saved start page /
+  // cookies (side panel) win over the admin-managed global defaults; global
+  // auto-run JS scripts always apply. Best-effort — a setup hiccup must
+  // never block the user's session from starting.
   try {
-    await applySessionSetup(browser.cdp_url, await getSessionSetup());
+    const [adminSetup, userSetup] = await Promise.all([getSessionSetup(), getUserSetup(userId)]);
+    await applySessionSetup(browser.cdp_url, {
+      startUrl: userSetup.startUrl ?? adminSetup.startUrl,
+      cookieRaw: userSetup.cookieRaw ?? adminSetup.cookieRaw,
+      scripts: adminSetup.scripts,
+    });
   } catch (e) {
     console.error("smart-browser setup failed:", e instanceof Error ? e.message : String(e));
   }
@@ -915,14 +939,56 @@ async function handle(req: Request) {
     return json({ ok: true, session: result }, 200, origin);
   }
 
+  // ── MY SETUP — the user's own start page + cookies (side panel).
+  // Cookies are write-only (encrypted at rest); GET only reports whether
+  // cookies exist and a short hint, never the values.
+  if (path === "/my-settings" && method === "PUT") {
+    const input = await bodyJson(req);
+    const row: Record<string, unknown> = { user_id: user.id, updated_at: new Date().toISOString() };
+    let touched = false;
+    if (typeof input.start_url === "string") {
+      const u = input.start_url.trim();
+      if (u && !/^https?:\/\/\S+$/i.test(u))
+        return json({ ok: false, error: "الرابط لازم يبدأ بـ http:// أو https://" }, 400, origin);
+      row.start_url = u || null;
+      touched = true;
+    }
+    if (typeof input.cookies === "string") {
+      const c = input.cookies.trim();
+      if (c) {
+        if (c.length > 200_000) return json({ ok: false, error: "الكوكيز طويلة جداً" }, 400, origin);
+        row.cookies_encrypted = await encryptKey(c);
+        row.cookies_hint = `${c.length} chars saved`;
+      } else {
+        // Empty string = remove saved cookies (explicit clear from the panel).
+        row.cookies_encrypted = null;
+        row.cookies_hint = null;
+      }
+      touched = true;
+    }
+    if (input.clear_cookies === true) {
+      row.cookies_encrypted = null;
+      row.cookies_hint = null;
+      touched = true;
+    }
+    if (!touched) return json({ ok: false, error: "Nothing to update" }, 400, origin);
+    const { error } = await admin.from("browser_user_settings").upsert(row, { onConflict: "user_id" });
+    if (error) throw error;
+    return json({ ok: true }, 200, origin);
+  }
+
   if (path === "/mine" && method === "GET") {
     await runSweep().catch(() => {});
     const settings = await getSettings();
     const limits = await resolveLimits(user.id, settings);
     const summary = await usageSummary(user.id, limits);
-    const { data: sessions } = await admin.from("browser_sessions")
-      .select("id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url")
-      .eq("user_id", user.id).order("started_at", { ascending: false }).limit(50);
+    const [{ data: sessions }, { data: mySettings }] = await Promise.all([
+      admin.from("browser_sessions")
+        .select("id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url")
+        .eq("user_id", user.id).order("started_at", { ascending: false }).limit(50),
+      admin.from("browser_user_settings")
+        .select("start_url, cookies_encrypted, cookies_hint").eq("user_id", user.id).maybeSingle(),
+    ]);
 
     // Provider ids stay server-side; the user only needs the stored live view link.
     const safe = (sessions ?? []).map(({ id, country, status, duration_min, started_at, expires_at, stopped_at, stop_reason, live_url }) => ({
@@ -940,6 +1006,11 @@ async function handle(req: Request) {
         expires_at: limits.expires_at,
       },
       usage: summary,
+      my_settings: {
+        start_url: mySettings?.start_url ?? "",
+        has_cookies: !!mySettings?.cookies_encrypted,
+        cookies_hint: mySettings?.cookies_hint ?? "",
+      },
       sessions: safe.filter((s) => s.status === "active"),
       history: safe.filter((s) => s.status !== "active"),
     }, 200, origin);

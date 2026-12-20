@@ -243,7 +243,7 @@ function SessionSetupSection({ showToast }) {
   const areaCls = 'w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-[12px] leading-relaxed text-slate-200 outline-none focus:border-emerald-500/40';
 
   return (
-    <Section title="Session Setup (Auto)" desc="كل ده بيتطبق لوحده على كل جلسة — المستخدم مش بيكتب لينك ولا كوكيز ولا كود.">
+    <Section title="Session Setup (Auto)" desc="ده الإعداد الافتراضي لكل الجلسات. لو المستخدم حفظ رابط/كوكيز خاصة بيه من اللوحة الجانبية في الأداة، بتاخد الأولوية عليه — وسكربتات JS بتفضل بتطبق على الجميع.">
       {/* Start page */}
       <div>
         <label className="mb-1 block text-[11px] font-bold text-slate-500">الصفحة اللي تفتح تلقائياً في كل جلسة (Start URL)</label>

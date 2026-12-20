@@ -32,6 +32,9 @@ const AddPrimaryModal         = lazy(() => import("./components/AddPrimaryModal.
 const HEADER_LOGO_PATH = "/logo_vortex.png";
 const TELEGRAM_SUPPORT_URL = "https://t.me/BaBa_MeDia_0";
 
+// Routes that stay reachable without a session (the login wall skips them).
+const AUTH_ROUTES = ["/login", "/signup", "/forgot-password", "/reset-password"];
+
 const fundTools = ["Convert Ad Account to Prepaid", "Add Balance From Card", "Enable Billing System"];
 const adsTools  = ["Standard", "Dark Post", "Private API", "Partnership", "PRO", "Boost Post",
                    "Vortex-001", "Vortex-002", "Partner 2", ...fundTools];
@@ -394,6 +397,7 @@ export default function SecureDashboardApp() {
   const [authFieldError, setAuthFieldError] = useState("");
   const [ticketForm, setTicketForm] = useState({ subject: "", message: "", priority: "normal" });
   const [pathname, setPathname]   = useState(window.location.pathname);
+  const [booted, setBooted]       = useState(false);   // stored session resolved?
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotStatus, setForgotStatus] = useState({ ok: "", error: "", loading: false });
   const [resetForm, setResetForm] = useState({ password: "", confirmPassword: "" });
@@ -419,11 +423,13 @@ export default function SecureDashboardApp() {
     // the header, otherwise they read as plain text.
     btn:          isDark ? "bg-[#2b3240] border-slate-400/35 text-slate-100 hover:bg-[#353d4d] hover:border-slate-300/50"
                         : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50 hover:border-slate-400",
-    // Cards are the primary objects on the page — they get the deepest
-    // elevation of anything in the grid so the layer order is obvious.
-    card:         isDark ? "border-slate-400/25 bg-[#232936] text-slate-100 shadow-[0_2px_4px_rgba(0,0,0,0.4),0_14px_30px_-14px_rgba(0,0,0,0.85)] hover:border-blue-400/50 hover:shadow-[0_4px_8px_rgba(0,0,0,0.45),0_20px_40px_-14px_rgba(0,0,0,0.9)]"
+    // Cards are the primary objects on the page. Dark glass (the grid artwork
+    // stays visible through them) with the same gold edge language as the
+    // header underline, so they read as part of the backdrop instead of flat
+    // grey slabs pasted on top of it.
+    card:         isDark ? "border-[#d9a521]/20 bg-gradient-to-b from-[#1a202d]/80 to-[#0b0e15]/90 text-slate-100 backdrop-blur-[3px] shadow-[0_2px_4px_rgba(0,0,0,0.45),0_16px_34px_-16px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.06)] hover:border-[#d9a521]/60 hover:shadow-[0_4px_10px_rgba(0,0,0,0.5),0_22px_44px_-16px_rgba(0,0,0,0.95),0_0_28px_rgba(217,165,33,0.16),inset_0_1px_0_rgba(255,255,255,0.08)]"
                         : "border-slate-300/80 bg-white text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_10px_24px_-12px_rgba(15,23,42,0.25)] hover:border-blue-400/60 hover:shadow-[0_4px_10px_rgba(15,23,42,0.12),0_18px_36px_-14px_rgba(15,23,42,0.3)]",
-    lockedCard:   isDark ? "border-amber-500/35 bg-[#211d13] shadow-[0_2px_4px_rgba(0,0,0,0.4),0_12px_26px_-14px_rgba(0,0,0,0.8)]"
+    lockedCard:   isDark ? "border-[#d9a521]/10 bg-[#0c0e14]/85 backdrop-blur-[2px] shadow-[0_2px_4px_rgba(0,0,0,0.4),0_12px_26px_-14px_rgba(0,0,0,0.85)]"
                         : "border-amber-400/70 bg-amber-50 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_8px_20px_-12px_rgba(15,23,42,0.2)]",
     modal:        isDark ? "border-slate-400/30 bg-[#1b202b] text-slate-100"
                         : "border-slate-200 bg-white text-slate-900",
@@ -454,6 +460,7 @@ export default function SecureDashboardApp() {
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
+      setBooted(true);
       if (session) {
         setEmailConfirmed(!!session.user.email_confirmed_at);
         loadAccess(session.user.id);
@@ -544,6 +551,19 @@ export default function SecureDashboardApp() {
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  // ── Login wall ──────────────────────────────────────────────────
+  // Every link on the site — dashboard, tool pages, admin — requires an
+  // authenticated session. Whoever opens a tool link directly lands on the
+  // login page instead of seeing a naked tool UI. Password-recovery routes
+  // stay open so reset emails keep working. replaceState (not pushState) so
+  // the Back button cannot loop between the wall and the login page.
+  useEffect(() => {
+    if (booted && !session && !AUTH_ROUTES.includes(pathname)) {
+      window.history.replaceState({}, "", "/login");
+      setPathname("/login");
+    }
+  }, [booted, session, pathname]);
 
   async function loadAccess(userId) {
     try {
@@ -735,6 +755,18 @@ export default function SecureDashboardApp() {
   }
 
   const modalTools = activeCard?.type === "ads" ? adsTools : activeCard?.type === "funds" ? fundTools : [];
+
+  // ── Boot / login-wall guard ─────────────────────────────────────
+  // Nothing renders before the stored session is resolved, and no tool UI
+  // ever renders for a visitor without a session (the effect above performs
+  // the redirect to /login; this guard covers the single frame before it).
+  if (!booted || (!session && !AUTH_ROUTES.includes(pathname))) {
+    return (
+      <div className="vx-grid-bg flex min-h-screen items-center justify-center">
+        <div className="h-9 w-9 animate-spin rounded-full border-2 border-[#d9a521] border-t-transparent" />
+      </div>
+    );
+  }
 
   // ── Frozen account screen (blocks all access) ──────────────────
   if (frozen) {
@@ -1091,7 +1123,7 @@ export default function SecureDashboardApp() {
       );
     }
     return (
-      <div className="vx-grid-bg min-h-screen w-full text-white">
+      <div className="vx-grid-bg h-[100dvh] w-full overflow-hidden text-white">
         <Suspense fallback={<ChunkFallback />}>
           <SmartBrowserPage onClose={() => navigateTo("/")} closeLabel={t("close")} />
         </Suspense>
@@ -1141,7 +1173,7 @@ export default function SecureDashboardApp() {
           rather than as one continuous flat field. */}
       <div className={`relative mx-auto min-h-screen w-full max-w-[1600px] border-x ${
         isDark
-          ? "border-white/15 bg-[#090b0f]/72 shadow-[0_0_80px_rgba(0,0,0,0.7)] backdrop-blur-[2px]"
+          ? "border-white/15 bg-[#090b0f]/60 shadow-[0_0_80px_rgba(0,0,0,0.7)] backdrop-blur-[2px]"
           : "border-slate-300 bg-white shadow-[0_0_60px_rgba(15,23,42,0.12)]"
       }`}>
 
@@ -1364,7 +1396,7 @@ export default function SecureDashboardApp() {
                       lock overlay can stop exactly above it — the tool name
                       stays readable even while the card is locked. */}
                   <h3 className={`relative z-30 mt-auto flex h-[44px] w-full items-center justify-center break-words border-t px-1 text-[13px] font-black leading-tight tracking-tight ${
-                    isDark ? "border-white/10 text-white" : "border-slate-200 text-slate-900"
+                    isDark ? "border-[#d9a521]/15 bg-black/25 text-white" : "border-slate-200 text-slate-900"
                   }`}>
                     {cardTitle}
                   </h3>
