@@ -412,7 +412,7 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
 
         {/* Side panel */}
         {!expanded && (
-          <aside className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded-xl border border-white/10 bg-black/55 p-2.5 backdrop-blur-sm lg:flex-1">
+          <aside className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto rounded-xl border border-white/10 bg-black/70 p-2.5 lg:flex-1">
 
             {error && (
               <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-[11px] font-semibold text-red-300">

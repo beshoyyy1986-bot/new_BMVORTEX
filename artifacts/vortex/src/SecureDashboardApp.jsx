@@ -371,7 +371,7 @@ function ToolPage({ children }) {
   return (
     <div className="vx-grid-bg min-h-screen w-full px-3 py-4 sm:px-6 sm:py-6">
       <div className="mx-auto flex min-h-[calc(100vh-2rem)] w-full max-w-[1180px] flex-col overflow-hidden
-                      rounded-2xl border border-white/15 bg-[#0a0c10]/80 backdrop-blur-[2px]
+                      rounded-2xl border border-white/15 bg-[#0a0c10]/90
                       shadow-[0_10px_40px_-12px_rgba(0,0,0,0.9)] sm:min-h-[calc(100vh-3rem)]">
         <Suspense fallback={<ChunkFallback />}>{children}</Suspense>
       </div>
@@ -427,9 +427,9 @@ export default function SecureDashboardApp() {
     // stays visible through them) with the same gold edge language as the
     // header underline, so they read as part of the backdrop instead of flat
     // grey slabs pasted on top of it.
-    card:         isDark ? "border-[#d9a521]/20 bg-gradient-to-b from-[#1a202d]/80 to-[#0b0e15]/90 text-slate-100 backdrop-blur-[3px] shadow-[0_2px_4px_rgba(0,0,0,0.45),0_16px_34px_-16px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.06)] hover:border-[#d9a521]/60 hover:shadow-[0_4px_10px_rgba(0,0,0,0.5),0_22px_44px_-16px_rgba(0,0,0,0.95),0_0_28px_rgba(217,165,33,0.16),inset_0_1px_0_rgba(255,255,255,0.08)]"
+    card:         isDark ? "border-[#d9a521]/20 bg-gradient-to-b from-[#1a202d]/92 to-[#0b0e15]/95 text-slate-100 shadow-[0_2px_4px_rgba(0,0,0,0.45),0_16px_34px_-16px_rgba(0,0,0,0.9),inset_0_1px_0_rgba(255,255,255,0.06)] hover:border-[#d9a521]/60 hover:shadow-[0_4px_10px_rgba(0,0,0,0.5),0_22px_44px_-16px_rgba(0,0,0,0.95),0_0_28px_rgba(217,165,33,0.16),inset_0_1px_0_rgba(255,255,255,0.08)]"
                         : "border-slate-300/80 bg-white text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_10px_24px_-12px_rgba(15,23,42,0.25)] hover:border-blue-400/60 hover:shadow-[0_4px_10px_rgba(15,23,42,0.12),0_18px_36px_-14px_rgba(15,23,42,0.3)]",
-    lockedCard:   isDark ? "border-[#d9a521]/10 bg-[#0c0e14]/85 backdrop-blur-[2px] shadow-[0_2px_4px_rgba(0,0,0,0.4),0_12px_26px_-14px_rgba(0,0,0,0.85)]"
+    lockedCard:   isDark ? "border-[#d9a521]/10 bg-[#0c0e14]/90 shadow-[0_2px_4px_rgba(0,0,0,0.4),0_12px_26px_-14px_rgba(0,0,0,0.85)]"
                         : "border-amber-400/70 bg-amber-50 shadow-[0_1px_2px_rgba(15,23,42,0.06),0_8px_20px_-12px_rgba(15,23,42,0.2)]",
     modal:        isDark ? "border-slate-400/30 bg-[#1b202b] text-slate-100"
                         : "border-slate-200 bg-white text-slate-900",
@@ -1172,7 +1172,7 @@ export default function SecureDashboardApp() {
           independent behind it, and the dashboard uses the available width. */}
       <div className={`relative min-h-screen w-full border-x ${
         isDark
-          ? "border-white/15 bg-[#090b0f]/60 shadow-[0_0_80px_rgba(0,0,0,0.7)] backdrop-blur-[2px]"
+          ? "border-white/10 bg-transparent"
           : "border-slate-300 bg-white/75 shadow-[0_0_60px_rgba(15,23,42,0.12)] backdrop-blur-[2px]"
       }`}>
 
@@ -1184,7 +1184,7 @@ export default function SecureDashboardApp() {
         {/* ── Header ─────────────────────────────────────── */}
         {/* The header is the highest layer on the page: a darker glass bar
             with the gold underline from the site artwork. */}
-        <header className={`sticky top-0 z-20 px-4 py-2.5 backdrop-blur-md md:px-6 ${
+        <header className={`sticky top-0 z-20 px-4 py-2.5 md:px-6 ${
           isDark ? "vx-header-dark border-b-2" : "border-b border-slate-300 bg-white/95 shadow-[0_1px_0_rgba(255,255,255,0.9)_inset,0_4px_18px_rgba(15,23,42,0.12)]"
         }`}
         >
