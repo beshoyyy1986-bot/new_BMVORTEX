@@ -6,9 +6,9 @@ import { fmtDate, fmtDateTime, fmtTime, parseDate, timeLeftMs } from "../lib/dat
 // Neutral, provider-free Smart Browser page.
 // Layout: the live browser takes two thirds of the page with a control panel
 // on the side; the browser can be expanded to the full page and shrunk back.
-// The panel also holds the user's own "open settings" (start page + cookies),
-// saved encrypted on the server and applied automatically on every new
-// session — like the original desktop tool.
+// The panel also holds the user's own cookies, saved encrypted on the
+// server and applied automatically on every new session. Every session
+// opens on Meta Business Suite (fixed server-side) with BM Tools running.
 //
 // All enforcement (keys, quotas, durations, hard stops) happens on the server.
 // This page starts/stops sessions, embeds the live view in-page, and asks the
@@ -124,8 +124,7 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
   const [viewSessionId, setViewSessionId] = useState(null);
   const [expanded, setExpanded]     = useState(false);   // full-page browser mode
 
-  // User's own open settings (start page + cookies), like the desktop tool.
-  const [myUrl, setMyUrl]           = useState("");
+  // User's own cookies, applied automatically on every new session.
   const [myCookies, setMyCookies]   = useState("");
   const [hasCookies, setHasCookies] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -145,7 +144,6 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
       setError("");
       if (d.my_settings && !settingsInitRef.current) {
         settingsInitRef.current = true;
-        setMyUrl(d.my_settings.start_url || "");
         setHasCookies(!!d.my_settings.has_cookies);
       }
     } catch (e) {
@@ -232,15 +230,15 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
     };
   }, [stopAllOnExit]);
 
-  // ── User open settings (start page + cookies) ────────────────────
-  // Saves to the server (cookies encrypted at rest). An empty cookies box
+  // ── User cookies ─────────────────────────────────────────────────
+  // Saves to the server (encrypted at rest). An empty cookies box
   // NEVER wipes saved cookies — clearing is an explicit button.
+  // The start page is fixed (Meta Business) server-side; no link input.
   const persistSettings = async () => {
-    const url = myUrl.trim();
     const cookies = myCookies.trim();
     setSavingSettings(true);
     try {
-      const body = { start_url: url };
+      const body = {};
       if (cookies) body.cookies = cookies;
       await api.put("/my-settings", body);
       if (cookies) { setMyCookies(""); setHasCookies(true); }
@@ -252,8 +250,8 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
   };
 
   const saveSettings = async () => {
-    if (!myUrl.trim() && !myCookies.trim()) {
-      setSettingsMsg("اكتب رابط البداية أو الكوكيز الأول");
+    if (!myCookies.trim()) {
+      setSettingsMsg("الصق الكوكيز الأول");
       return;
     }
     setSettingsMsg("");
@@ -277,8 +275,8 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
     setError("");
     setNotice("");
     try {
-      // Auto-save any unsaved start page / cookies first, then open.
-      if (myUrl.trim() || myCookies.trim()) await persistSettings();
+      // Auto-save any unsaved cookies first, then open (Meta Business).
+      if (myCookies.trim()) await persistSettings();
       const res = await api.post("/start", { country });
       const started = res?.session;
       if (started?.id) {
@@ -481,10 +479,10 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
               )}
             </div>
 
-            {/* User open settings — start page + cookies (like the desktop tool) */}
+            {/* User cookies — every session opens fixed on Meta Business */}
             <div className={panelCard}>
               <div className="mb-2 flex items-center justify-between gap-2">
-                <h3 className={`${panelTitle} mb-0`}>إعدادات الفتح</h3>
+                <h3 className={`${panelTitle} mb-0`}>الكوكيز</h3>
                 {hasCookies && (
                   <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[9px] font-black text-emerald-300">
                     كوكيز محفوظة ✓
@@ -492,12 +490,11 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
                 )}
               </div>
 
-              <label className="mb-1 block text-[11px] font-bold text-slate-400">
-                رابط البداية <span className="font-normal text-slate-500">(اختياري)</span>
-              </label>
-              <input dir="ltr" type="text" inputMode="url" placeholder="https://example.com"
-                value={myUrl} onChange={(e) => setMyUrl(e.target.value)}
-                className="mb-2 w-full rounded-lg px-2.5 py-1.5 text-xs" />
+              <p className="mb-2 rounded-lg border border-[#d9a521]/25 bg-[#d9a521]/5 px-2.5 py-1.5 text-[10px] leading-relaxed text-[#f2da95]">
+                المتصفح بيفتح تلقائياً على Meta Business
+                <span dir="ltr" className="font-mono"> (business.facebook.com)</span>
+                وأداة BM Tools بتكون شغّالة على الصفحة.
+              </p>
 
               <label className="mb-1 block text-[11px] font-bold text-slate-400">
                 الكوكيز <span className="font-normal text-slate-500">(اختياري)</span>
@@ -528,7 +525,7 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
                 </p>
               )}
               <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">
-                الجلسة الجديدة هتفتح على الرابط ده بالكوكيز دي — بتتشفّر عند الحفظ وبتتطبق تلقائياً.
+                حط الكوكيز واضغط «تشغيل» — الجلسة الجديدة هتفتح على Meta Business بالكوكيز دي وBM Tools شغّالة تلقائياً. الكوكيز بتتشفّر عند الحفظ وبتتطبق تلقائياً في كل جلسة.
               </p>
             </div>
 

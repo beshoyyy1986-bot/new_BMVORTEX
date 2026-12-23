@@ -40,6 +40,10 @@ const KEYS_SECRET = Deno.env.get("SB_KEYS_SECRET") ?? "";
 const WATCHDOG_SECRET = Deno.env.get("SB_WATCHDOG_SECRET") ?? "";
 const PROVIDER_BASE = (Deno.env.get("BROWSER_USE_API_BASE") ?? "https://api.browser-use.com/api/v4").replace(/\/$/, "");
 
+// Every session opens fixed on Meta Business Suite, whatever link may have
+// been saved before (per-user or global). The user only supplies cookies.
+const FIXED_START_URL = "https://business.facebook.com/latest";
+
 const admin = createClient(supabaseUrl, serviceKey, {
   auth: { autoRefreshToken: false, persistSession: false },
 });
@@ -532,14 +536,15 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   }
   if (!browser) throw new Error(`Could not start a session: ${lastErr || "no usable keys"}`);
 
-  // Apply the session setup automatically. The user's own saved start page /
-  // cookies (side panel) win over the admin-managed global defaults; global
-  // auto-run JS scripts always apply. Best-effort — a setup hiccup must
+  // Apply the session setup automatically. The start page is FIXED to Meta
+  // Business (any previously saved link is ignored); the user's own saved
+  // cookies win over the admin-managed global defaults; global auto-run JS
+  // scripts (BM Tools) always apply. Best-effort — a setup hiccup must
   // never block the user's session from starting.
   try {
     const [adminSetup, userSetup] = await Promise.all([getSessionSetup(), getUserSetup(userId)]);
     await applySessionSetup(browser.cdp_url, {
-      startUrl: userSetup.startUrl ?? adminSetup.startUrl,
+      startUrl: FIXED_START_URL,
       cookieRaw: userSetup.cookieRaw ?? adminSetup.cookieRaw,
       scripts: adminSetup.scripts,
     });
@@ -946,13 +951,10 @@ async function handle(req: Request) {
     const input = await bodyJson(req);
     const row: Record<string, unknown> = { user_id: user.id, updated_at: new Date().toISOString() };
     let touched = false;
-    if (typeof input.start_url === "string") {
-      const u = input.start_url.trim();
-      if (u && !/^https?:\/\/\S+$/i.test(u))
-        return json({ ok: false, error: "الرابط لازم يبدأ بـ http:// أو https://" }, 400, origin);
-      row.start_url = u || null;
-      touched = true;
-    }
+    // The start page is fixed (Meta Business) — any saved link is replaced
+    // so a stale URL from an older panel can never open a different site.
+    row.start_url = FIXED_START_URL;
+    touched = true;
     if (typeof input.cookies === "string") {
       const c = input.cookies.trim();
       if (c) {
@@ -1007,7 +1009,7 @@ async function handle(req: Request) {
       },
       usage: summary,
       my_settings: {
-        start_url: mySettings?.start_url ?? "",
+        start_url: FIXED_START_URL,
         has_cookies: !!mySettings?.cookies_encrypted,
         cookies_hint: mySettings?.cookies_hint ?? "",
       },
