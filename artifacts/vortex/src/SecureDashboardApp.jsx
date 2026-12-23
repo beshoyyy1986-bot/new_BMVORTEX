@@ -40,6 +40,7 @@ const adsTools  = ["Standard", "Dark Post", "Private API", "Partnership", "PRO",
                    "Vortex-001", "Vortex-002", "Partner 2", ...fundTools];
 
 const mainCards = [
+  { title: "Smart Browser",         type: "smart_browser",     logo: "/smart_browser.png" },
   { title: "BM Meta Tool",          type: "bm_meta_tool",      logo: "/bm_meta_tool.png" },
   { title: "Meta Ads One Way",      type: "meta_ads_one_way",  logo: "/meta_ads_one_way.png" },
   { title: "Mini Meta 2$",          type: "mini_meta_2",       logo: "/mini-meta-2$/logo.png" },
@@ -65,11 +66,10 @@ const mainCards = [
   { title: "Email Checker",         type: "email" },
   { title: "Social Gateway Checker",type: "social" },
   { title: "Proxy Tools",           type: "proxy" },
-  { title: "Smart Browser",         type: "smart_browser" },
   { title: "Support Center",        type: "support" },
 ];
 
-const HOT_TYPES = new Set(["bm_meta_tool", "meta_ads_one_way", "mini_meta_2", "cc_from_bm", "bm_creator", "inviter_user_bm", "cc_tools"]);
+const HOT_TYPES = new Set(["smart_browser", "bm_meta_tool", "meta_ads_one_way", "mini_meta_2", "cc_from_bm", "bm_creator", "inviter_user_bm", "cc_tools"]);
 
 const planAccess = {
   none:       [],
