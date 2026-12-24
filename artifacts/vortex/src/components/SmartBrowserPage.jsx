@@ -36,6 +36,21 @@ const COUNTRIES = [
 const countryLabel = (code) =>
   COUNTRIES.find(([c]) => c === code)?.[1] ?? String(code || "").toUpperCase();
 
+// Full-view (expanded) live view: hide the provider chrome (tabs + toolbar)
+// and fit the remote browser to the embed area. Applied only to the session
+// live_url returned at creation — never to a dashboard or CDP URL. Existing
+// query params on the live_url are preserved.
+function fullViewUrl(url) {
+  try {
+    const u = new URL(url);
+    u.searchParams.set("ui", "false");
+    u.searchParams.set("fit", "1");
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
 async function parseResponse(r) {
   const raw = await r.text();
   let d;
@@ -182,6 +197,12 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
   }, [activeSessions]);
 
   const viewed = activeSessions.find((s) => s.id === viewSessionId) || activeSessions[0] || null;
+
+  // Expanded = Full View: same session live_url plus ui=false&fit=1, filling
+  // the whole browser area. Normal mode keeps the provider UI as-is.
+  const displayLiveUrl = viewed?.live_url
+    ? (expanded ? fullViewUrl(viewed.live_url) : viewed.live_url)
+    : null;
 
   // Stop one session even while the page is unloading. sendBeacon cannot set
   // an Authorization header, so the access token travels in the body (the
@@ -372,8 +393,8 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
             </div>
           ) : viewed?.live_url ? (
             <iframe
-              key={viewed.live_url}
-              src={viewed.live_url}
+              key={displayLiveUrl}
+              src={displayLiveUrl}
               title="Smart Browser live view"
               className="absolute inset-0 h-full w-full border-0"
               allow="clipboard-read; clipboard-write; fullscreen"
