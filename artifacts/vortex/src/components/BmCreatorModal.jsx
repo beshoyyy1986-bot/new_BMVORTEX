@@ -73,6 +73,26 @@ const selectCls = { ...inputCls };
 const labelCls = { fontSize:12.5, fontWeight:700, color:C.textSub, display:'block', marginBottom:5, fontFamily:"'Share Tech Mono',monospace", letterSpacing:'.06em' };
 const panelCls = { background:C.panel, border:`1px solid ${C.border}`, borderRadius:12, padding:'14px', display:'flex', flexDirection:'column', gap:10, boxShadow:'0 1px 2px rgba(0,0,0,0.45), 0 6px 18px -8px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.05)' };
 
+async function postBmCreator(path, payload) {
+  const res = await fetch(`/api/bm-creator/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error(text
+      ? `رد غير صالح من خادم الأداة (HTTP ${res.status})`
+      : `خادم الأداة غير متاح (HTTP ${res.status}) — تحقق من نشر /api`);
+  }
+  if (!res.ok && data.ok !== false) {
+    throw new Error(data.reason || data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
 // ── Sub-tool: CREATE BM ────────────────────────────────────────────────────
 function CreateBmTool({ cookies }) {
   const [count, setCount]       = useState(5);
@@ -100,10 +120,7 @@ function CreateBmTool({ cookies }) {
       const name = pickBmName(i);
       addLog(`⟳ [${i}/${n}] ${name}...`);
       try {
-        const r = await fetch('/api/bm-creator/create-bm', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cookies, timezone_id: timezone, name }),
-        }).then(x => x.json());
+        const r = await postBmCreator('create-bm', { cookies, timezone_id: timezone, name });
         if (r.ok) {
           ok++;
           results.push(`✓ ${name} → ID: ${r.bm_id}`);
@@ -207,10 +224,7 @@ function CreateAdAccTool({ cookies }) {
       const name = randAdAccName();
       addLog(`⟳ [${i}/${n}] ${name}...`);
       try {
-        const r = await fetch('/api/bm-creator/create-ad-acc', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ cookies, bm_id: bmId.trim() || undefined, currency, name }),
-        }).then(x => x.json());
+        const r = await postBmCreator('create-ad-acc', { cookies, bm_id: bmId.trim() || undefined, currency, name });
         if (r.ok) {
           ok++;
           results.push(`✓ ${name} → act_${r.acc_id}`);
@@ -311,10 +325,7 @@ function AddInfoPanel({ cookies, onClose }) {
     setResult({ type:'info', msg:'⟳ Step 1/2: Uploading picture...' });
     addLog('⟳ Uploading profile picture...');
     try {
-      const r1 = await fetch('/api/bm-creator/upload-picture', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cookies, bm_id: bmId.trim() }),
-      }).then(x => x.json());
+      const r1 = await postBmCreator('upload-picture', { cookies, bm_id: bmId.trim() });
       setProgress(50);
       const picOk = !!r1.ok;
       if (picOk) addLog('✓ Picture uploaded', 'success');
@@ -323,10 +334,7 @@ function AddInfoPanel({ cookies, onClose }) {
       setResult({ type:'info', msg:'⟳ Step 2/2: Updating business details...' });
       addLog('⟳ Updating business data...');
 
-      const r2 = await fetch('/api/bm-creator/update-info', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cookies, bm_id: bmId.trim() }),
-      }).then(x => x.json());
+      const r2 = await postBmCreator('update-info', { cookies, bm_id: bmId.trim() });
       setProgress(100);
 
       if (r2.ok) {
@@ -434,7 +442,7 @@ export default function BmCreatorModal({ onClose }) {
             value={cookies}
             onChange={e => setCookies(e.target.value)}
             rows={2}
-            placeholder='c_user=123; xs=abc  ——أو——  [{"name":"c_user","value":"123"}]'
+            placeholder='c_user=123; xs=abc  |  JSON array/object  |  Cookie: ...  |  cookies.txt'
             style={{ ...inputCls, resize:'none', display:'block', lineHeight:1.6 }}
           />
         </div>
