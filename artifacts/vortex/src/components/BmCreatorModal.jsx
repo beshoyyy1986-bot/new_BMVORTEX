@@ -337,11 +337,18 @@ function AddInfoPanel({ cookies, onClose }) {
       const r2 = await postBmCreator('update-info', { cookies, bm_id: bmId.trim() });
       setProgress(100);
 
-      if (r2.ok) {
-        addLog('✓ Business details updated', 'success');
+      if (r2.ok && r2.verified) {
+        addLog('✓ Business details updated (verified on Facebook)', 'success');
         setResult({
           type: picOk ? 'success' : 'warn',
-          msg: `${picOk ? '✓ تم!' : '⚠ تم جزئياً'}\n${picOk ? '✓' : '✗'} صورة البيزنس\n✓ البيانات والضرائب`,
+          msg: `${picOk ? '✓ تم!' : '⚠ تم جزئياً'}\n${picOk ? '✓' : '✗'} صورة البيزنس\n✓ البيانات والضرائب (تم التحقق في فيسبوك)`,
+        });
+      } else if (r2.ok) {
+        addLog('⚠ Facebook accepted the request, but the new data could not be verified — please check Business Settings manually', 'warn');
+        if (r2.detail) addLog(`ℹ Meta response: ${String(r2.detail).slice(0, 160)}`, 'info');
+        setResult({
+          type: 'warn',
+          msg: `⚠ تم الإرسال ولم يتم التحقق\n${picOk ? '✓' : '✗'} صورة البيزنس\n⚠ البيانات: راجع إعدادات البيزنس بنفسك للتأكد`,
         });
       } else {
         addLog(`✗ ${r2.reason || 'Error'}`, 'error');

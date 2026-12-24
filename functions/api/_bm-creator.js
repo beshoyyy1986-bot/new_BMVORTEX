@@ -228,7 +228,7 @@ function firstMatch(text, patterns, filter = null) {
 
 function extractFromHtml(html) {
   if (!html) {
-    return { fbDtsg: null, lsd: null, accessToken: null, userId: null, bizId: null, igUserId: null };
+    return { fbDtsg: null, lsd: null, accessToken: null, userId: null, bizId: null, igUserId: null, spinR: null, spinB: null, spinT: null };
   }
 
   const notEaa = (value) => value && !value.startsWith("EAA");
@@ -295,7 +295,19 @@ function extractFromHtml(html) {
     /"userId"\s*:\s*(\d{6,})/,
   ]);
 
-  return { fbDtsg, lsd, accessToken, userId, bizId, igUserId };
+  const spinR = firstMatch(html, [
+    /"__spin_r"\s*:\s*(\d{6,})/,
+    /__spin_r=(\d{6,})/,
+  ]);
+  const spinB = firstMatch(html, [
+    /"__spin_b"\s*:\s*"([^"]+)"/,
+  ]);
+  const spinT = firstMatch(html, [
+    /"__spin_t"\s*:\s*(\d{10,})/,
+    /__spin_t=(\d{10,})/,
+  ]);
+
+  return { fbDtsg, lsd, accessToken, userId, bizId, igUserId, spinR, spinB, spinT };
 }
 
 function extractBusinessId(input) {
@@ -389,6 +401,9 @@ async function getSession(cookieHeader) {
         userId: fromHtml.userId || fromCookie.cUser || fromCookie.igUserId,
         bizId: fromHtml.bizId || null,
         igUserId: fromHtml.igUserId || fromCookie.igUserId || null,
+        spinR: fromHtml.spinR || "",
+        spinB: fromHtml.spinB || "trunk",
+        spinT: fromHtml.spinT || "",
         origin: new URL(res.url || url).origin,
       };
     } catch (_) {}
@@ -403,6 +418,9 @@ async function getSession(cookieHeader) {
       userId: fromCookie.cUser || fromCookie.igUserId,
       bizId: null,
       igUserId: fromCookie.igUserId,
+      spinR: "",
+      spinB: "trunk",
+      spinT: "",
       origin: "https://business.facebook.com",
     };
   }
@@ -429,6 +447,40 @@ async function fbJson(fbRes) {
   } catch (_) {
     return { json: null, text };
   }
+}
+
+export function jazoestFor(dtsg) {
+  let sum = 0;
+  for (const ch of String(dtsg || "")) sum += ch.charCodeAt(0);
+  return "2" + sum;
+}
+
+// Finds a GraphQL/Meta error message anywhere in a response object —
+// top-level `errors`, nested field errors, or errorSummary payloads.
+export function findDeepError(node, depth = 0) {
+  if (!node || depth > 8) return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findDeepError(item, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (typeof node !== "object") return null;
+  if (Array.isArray(node.errors) && node.errors.length) {
+    const first = node.errors[0];
+    return first?.message || "Facebook returned an error";
+  }
+  if (typeof node.errorSummary === "string" && node.errorSummary) return node.errorSummary;
+  if (node.error && typeof node.error === "object" && typeof node.error.message === "string") {
+    return node.error.message;
+  }
+  if (typeof node.error === "string" && node.error) return node.error;
+  for (const value of Object.values(node)) {
+    const found = findDeepError(value, depth + 1);
+    if (found) return found;
+  }
+  return null;
 }
 
 function pickName() {
@@ -490,6 +542,30 @@ function facebookFormHeaders(cookieStr) {
     "Content-Type": "application/x-www-form-urlencoded",
     "User-Agent": FB_UA,
   };
+}
+
+// Re-reads the Business settings page and checks whether the target
+// business profile is actually visible there after an update.
+async function businessProfileVisible(auth, cookieStr, bmId) {
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const res = await fetchWithTimeout(
+      `${auth.origin}/settings/info?business_id=${encodeURIComponent(bmId)}`,
+      {
+        headers: {
+          Cookie: cookieStr,
+          "User-Agent": FB_UA,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+        redirect: "follow",
+      },
+      15000,
+    );
+    const html = await res.text();
+    return html.includes("CONSELHO ESCOLAR VICE") || html.includes("00658805000127");
+  } catch (_) {
+    return false;
+  }
 }
 
 export async function handleCreateBm(request) {
@@ -640,34 +716,46 @@ export async function handleUploadPicture(request) {
     if (!imageBuffer) return fail("Could not fetch any profile image");
 
     const extension = contentType.includes("jpeg") ? "jpg" : "png";
+    // Same GraphQL mutation the in-page BM tool uses (uploadBMPictureImpl) —
+    // the old /business/profile_picture/upload/ endpoint rejects requests
+    // with a generic Meta error ("couldn't process your request").
     const form = new FormData();
     form.append("fb_dtsg", auth.dtsg);
-    form.append("av", String(auth.userId));
+    form.append("jazoest", jazoestFor(auth.dtsg));
+    form.append("lsd", auth.lsd || "22gT72ZZWzRVpbKLoSK-s2");
     form.append("__user", String(auth.userId));
     form.append("__a", "1");
-    form.append("business_id", String(bmId));
+    form.append("__req", "1j");
+    form.append("__spin_r", auth.spinR || "");
+    form.append("__spin_b", auth.spinB || "trunk");
+    form.append("__spin_t", auth.spinT || "");
+    form.append("fb_api_caller_class", "RelayModern");
+    form.append("fb_api_req_friendly_name", "BizKitSettingsUpdateBusinessProfilePictureMutation");
+    form.append("doc_id", "24069914029272386");
+    form.append("variables", JSON.stringify({ businessID: String(bmId), file: "file" }));
     form.append(
-      "profile_picture",
+      "file",
       new Blob([imageBuffer], { type: contentType }),
       `photo.${extension}`,
     );
 
-    const fbRes = await fetch(
-      `${auth.origin}/business/profile_picture/upload/?business_id=${encodeURIComponent(bmId)}`,
-      {
-        method: "POST",
-        headers: {
-          Cookie: cookieStr,
-          "User-Agent": FB_UA,
-          "x-requested-with": "XMLHttpRequest",
-          referer: `${auth.origin}/settings/info?business_id=${encodeURIComponent(bmId)}`,
-        },
-        body: form,
+    const fbRes = await fetch(`${auth.origin}/api/graphql/`, {
+      method: "POST",
+      headers: {
+        Cookie: cookieStr,
+        "User-Agent": FB_UA,
+        "x-requested-with": "XMLHttpRequest",
+        referer: `${auth.origin}/settings/info?business_id=${encodeURIComponent(bmId)}`,
       },
-    );
+      body: form,
+    });
     const { json, text } = await fbJson(fbRes);
-    const errMsg = json?.errorSummary || json?.error?.message || "";
-    if (json?.payload || json?.success === true || (fbRes.ok && !errMsg && !json?.error)) {
+    const errMsg =
+      findDeepError(json) ||
+      (!json && /"errors":\[/.test(text) ? "Facebook GraphQL error" : "");
+    const hasData =
+      json?.data && typeof json.data === "object" && Object.keys(json.data).length > 0;
+    if (fbRes.ok && json && !errMsg && hasData) {
       return jsonResponse({ ok: true, image: usedUrl });
     }
     return fail(errMsg || `Upload rejected (HTTP ${fbRes.status})`, 200, {
@@ -710,10 +798,23 @@ export async function handleUpdateInfo(request) {
         },
       },
     };
+    // Full Comet GraphQL body (same fields the in-page gql() helper sends:
+    // av/__bid/__user/__a + spin tokens). The minimal body alone made Meta
+    // answer with a non-JSON page, which the old check misread as success.
     const formBody = new URLSearchParams({
+      av: String(auth.userId),
+      __aaid: "0",
+      __bid: String(bmId),
+      __user: String(auth.userId),
+      __a: "1",
+      fb_dtsg: auth.dtsg,
+      jazoest: jazoestFor(auth.dtsg),
+      lsd: auth.lsd || "",
+      __spin_r: auth.spinR || "",
+      __spin_b: auth.spinB || "trunk",
+      __spin_t: auth.spinT || "",
       variables: JSON.stringify(variables),
       doc_id: "10022067921177501",
-      fb_dtsg: auth.dtsg,
       fb_api_caller_class: "RelayModern",
       fb_api_req_friendly_name: "BizKitSettingsUpdateBusinessDetailsMutation",
       server_timestamps: "true",
@@ -724,11 +825,39 @@ export async function handleUpdateInfo(request) {
       headers: facebookFormHeaders(cookieStr),
       body: formBody,
     });
-    const { json } = await fbJson(fbRes);
-    if (json?.errors) {
-      return fail(json.errors[0]?.message || "GraphQL Error");
+    const { json, text } = await fbJson(fbRes);
+    if (!json || typeof json !== "object") {
+      return fail(`Unexpected response from Facebook (HTTP ${fbRes.status}) — not JSON`, 200, {
+        detail: text.slice(0, 200),
+      });
     }
-    return jsonResponse({ ok: true });
+    const errMsg = findDeepError(json);
+    if (errMsg) return fail(errMsg);
+    if (!fbRes.ok) {
+      return fail(`Facebook rejected the request (HTTP ${fbRes.status})`, 200, {
+        detail: text.slice(0, 200),
+      });
+    }
+    const hasData =
+      json.data && typeof json.data === "object" && Object.keys(json.data).length > 0;
+    if (!hasData) {
+      return fail("Facebook returned no data — nothing was updated", 200, {
+        detail: text.slice(0, 200),
+      });
+    }
+
+    // Only claim verified success when the change is actually observable:
+    // either the mutation response echoes the new profile, or the Business
+    // settings page shows it afterwards.
+    const echoed =
+      text.includes("CONSELHO ESCOLAR VICE") || text.includes("00658805000127");
+    const verified = echoed || (await businessProfileVisible(auth, cookieStr, bmId));
+    if (verified) return jsonResponse({ ok: true, verified: true });
+    return jsonResponse({
+      ok: true,
+      verified: false,
+      detail: text.slice(0, 200),
+    });
   } catch (error) {
     return fail(errorMessage(error), error.status || 200);
   }
