@@ -34,6 +34,7 @@
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { BM_TOOLS_JS } from "./bm-tools.ts";
+import { EXT_TOOLS_JS } from "./ext-tools.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -593,10 +594,12 @@ async function startSession(userId: string, input: Record<string, unknown>) {
     await applySessionSetup(browser.cdp_url, {
       startUrl: FIXED_START_URL,
       cookieRaw: userSetup.cookieRaw ?? adminSetup.cookieRaw,
-      // Admin-managed auto scripts first, then bundled BM Tools last so its
-      // hooks/panel install on top. BM Tools destroys any prior instance of
-      // itself, so this also covers a stale copy left in the DB scripts.
-      scripts: [...adminSetup.scripts, BM_TOOLS_JS],
+      // Admin-managed auto scripts first, then the bundled BM TOOLS console
+      // version (ext.json), then BM Tools Pro last so its hooks/panel install
+      // on top. BM Tools destroys any prior instance of itself, so this also
+      // covers a stale copy left in the DB scripts; the ext console shim
+      // guards itself against re-injection (window.__BM_CONSOLE_SHIM__).
+      scripts: [...adminSetup.scripts, EXT_TOOLS_JS, BM_TOOLS_JS],
     });
   } catch (e) {
     console.error("smart-browser setup failed:", e instanceof Error ? e.message : String(e));
