@@ -33,6 +33,7 @@
 // ============================================================
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { BM_TOOLS_JS } from "./bm-tools.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -145,10 +146,13 @@ async function providerCreate(apiKey: string, opts: { country: string; timeoutMi
   const res = await fetch(`${PROVIDER_BASE}/browsers`, {
     method: "POST",
     headers: { "X-Browser-Use-API-Key": apiKey, "Content-Type": "application/json" },
+    // REST v4 fields are camelCase (the desktop SDK accepted snake_case
+    // kwargs and converted them; raw REST does not). Timeout is minutes,
+    // 1..240 max per the provider API.
     body: JSON.stringify({
-      proxy_country_code: opts.country,
-      timeout: opts.timeoutMin,
-      allow_resizing: true,
+      proxyCountryCode: opts.country,
+      timeout: Math.min(240, Math.max(1, Math.round(opts.timeoutMin))),
+      allowResizing: true,
     }),
   });
   const text = await res.text();
@@ -161,11 +165,22 @@ async function providerCreate(apiKey: string, opts: { country: string; timeoutMi
   const id = String(data.id ?? data.browser_id ?? "");
   if (!id) throw new Error("Provider returned no session id");
   // The provider API uses camelCase; accept snake_case too for safety.
-  return {
+  const browser: ProviderBrowser = {
     id,
     live_url: data.liveUrl ?? data.live_url ?? null,
     cdp_url: data.cdpUrl ?? data.cdp_url ?? undefined,
   };
+  // Restricted API keys get no live view (liveUrl: null). Without it the
+  // user would see an endless "preparing" spinner, so stop the just-created
+  // browser (avoid orphan billing) and fail this key — the caller falls
+  // through to the next key and marks the error for the admin.
+  if (!browser.live_url) {
+    await providerStop(apiKey, id).catch(() => {});
+    const err = new Error("Provider returned no live view URL — this API key appears restricted; a full-access key is required");
+    (err as Error & { status?: number }).status = 403;
+    throw err;
+  }
+  return browser;
 }
 
 async function providerStop(apiKey: string, providerId: string): Promise<boolean> {
@@ -269,7 +284,19 @@ function normalizeCookies(raw: string, url: string): CdpCookie[] {
 async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup): Promise<void> {
   const wantsWork = !!setup.startUrl || !!setup.cookieRaw?.trim() || setup.scripts.length > 0;
   if (!wantsWork || !cdpUrl) return;
-  const ws = new WebSocket(cdpUrl);
+  // cdpUrl may be an http(s) discovery endpoint (Playwright/Puppeteer fetch
+  // /json/version first) or a direct wss endpoint. Resolve accordingly —
+  // opening a WebSocket to an https URL fails immediately, which previously
+  // meant cookies/start page/scripts were silently never applied.
+  let wsUrl = cdpUrl;
+  if (/^https?:\/\//i.test(cdpUrl)) {
+    const res = await fetch(`${cdpUrl.replace(/\/$/, "")}/json/version`);
+    if (!res.ok) throw new Error(`CDP discovery failed (HTTP ${res.status})`);
+    const ver = await res.json();
+    wsUrl = String(ver?.webSocketDebuggerUrl ?? "");
+    if (!wsUrl) throw new Error("CDP discovery returned no websocket URL");
+  }
+  const ws = new WebSocket(wsUrl);
   await new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error("CDP connect timeout")), 12_000);
     ws.onopen = () => { clearTimeout(t); resolve(); };
@@ -315,7 +342,13 @@ async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup
       await send("Network.setCookies", { cookies }, sessionId);
     }
     for (const source of setup.scripts) {
-      await send("Page.addScriptToEvaluateOnNewDocument", { source }, sessionId).catch(() => {});
+      // Mirror the desktop tool's auto_js wrapper: top frame only, run at
+      // DOMContentLoaded (scripts like BM Tools touch the DOM and must not
+      // execute raw at document-start), errors logged not fatal.
+      const wrapped =
+        `(()=>{if(window.top!==window)return;const run=()=>{try{(async()=>{\n${source}\n})().catch(e=>console.error(e))}catch(e){console.error(e)}};` +
+        `if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();})();`;
+      await send("Page.addScriptToEvaluateOnNewDocument", { source: wrapped }, sessionId).catch(() => {});
     }
     if (startUrl) await send("Page.navigate", { url: startUrl }, sessionId);
   } finally {
@@ -454,7 +487,21 @@ async function pickKeys(): Promise<Array<{ id: string; plain: string }>> {
 
   const sorted = [...keys].sort((a, b) => (load.get(a.id) ?? 0) - (load.get(b.id) ?? 0));
   const out: Array<{ id: string; plain: string }> = [];
-  for (const k of sorted) out.push({ id: k.id, plain: await decryptKey(k.key_encrypted) });
+  // One undecryptable key (e.g. stored under a different SB_KEYS_SECRET)
+  // must not block the healthy keys — skip it, mark it, keep going. Only
+  // when NO key decrypts do we fail, surfacing the underlying reason
+  // (missing/mismatched SB_KEYS_SECRET) to the caller.
+  let firstDecryptError = "";
+  for (const k of sorted) {
+    try {
+      out.push({ id: k.id, plain: await decryptKey(k.key_encrypted) });
+    } catch (e) {
+      const msg = `Stored key could not be decrypted: ${e instanceof Error ? e.message : String(e)}`;
+      if (!firstDecryptError) firstDecryptError = msg;
+      await markKeyError(k.id, msg).catch(() => {});
+    }
+  }
+  if (!out.length) throw new Error(firstDecryptError || "No active keys configured. Contact support.");
   return out;
 }
 
@@ -546,7 +593,10 @@ async function startSession(userId: string, input: Record<string, unknown>) {
     await applySessionSetup(browser.cdp_url, {
       startUrl: FIXED_START_URL,
       cookieRaw: userSetup.cookieRaw ?? adminSetup.cookieRaw,
-      scripts: adminSetup.scripts,
+      // Admin-managed auto scripts first, then bundled BM Tools last so its
+      // hooks/panel install on top. BM Tools destroys any prior instance of
+      // itself, so this also covers a stale copy left in the DB scripts.
+      scripts: [...adminSetup.scripts, BM_TOOLS_JS],
     });
   } catch (e) {
     console.error("smart-browser setup failed:", e instanceof Error ? e.message : String(e));
@@ -556,7 +606,9 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   const expiresAt = new Date(startsAt.getTime() + durationMin * 60_000);
   if (Number.isNaN(expiresAt.getTime())) {
     // Never leave an orphan provider browser behind on a calculation bug.
-    await providerStop(await decryptKey(keys.find((k) => k.id === usedKeyId)?.plain ?? ""), browser.id).catch(() => {});
+    // NOTE: keys[].plain is already decrypted — do not decryptKey() it again.
+    const plainKey = keys.find((k) => k.id === usedKeyId)?.plain;
+    if (plainKey) await providerStop(plainKey, browser.id).catch(() => {});
     throw new Error("Session duration could not be calculated — contact support");
   }
   const { data: session, error } = await admin.from("browser_sessions").insert({
@@ -572,8 +624,11 @@ async function startSession(userId: string, input: Record<string, unknown>) {
   }).select("*").single();
   if (error) {
     // The provider browser exists but we have no row to track it — stop it
-    // right away so it cannot run unattended.
-    try { await providerStop(await decryptKey(keys.find((k) => k.id === usedKeyId)?.plain ?? ""), browser.id); } catch { /* best effort */ }
+    // right away so it cannot run unattended. (plain is already decrypted.)
+    try {
+      const plainKey = keys.find((k) => k.id === usedKeyId)?.plain;
+      if (plainKey) await providerStop(plainKey, browser.id);
+    } catch { /* best effort */ }
     throw error;
   }
 
