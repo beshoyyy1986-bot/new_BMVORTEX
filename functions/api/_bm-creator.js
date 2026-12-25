@@ -398,7 +398,10 @@ async function getSession(cookieHeader) {
         dtsg,
         lsd: fromHtml.lsd || "",
         accessToken: fromHtml.accessToken || null,
-        userId: fromHtml.userId || fromCookie.cUser || fromCookie.igUserId,
+        // c_user cookie first — same priority as the proven Node harvester
+        // (IN_PAGE_HARVEST reads c_user before any HTML regex). Regex uid
+        // patterns can match page/business ids instead of the logged-in user.
+        userId: fromCookie.cUser || fromHtml.userId || fromCookie.igUserId,
         bizId: fromHtml.bizId || null,
         igUserId: fromHtml.igUserId || fromCookie.igUserId || null,
         spinR: fromHtml.spinR || "",
@@ -568,6 +571,20 @@ async function businessProfileVisible(auth, cookieStr, bmId) {
   }
 }
 
+// Non-secret summary of the extracted session, attached to failure
+// responses so request rejections can be diagnosed from the tool log.
+function sessionSummary(auth) {
+  if (!auth) return null;
+  return {
+    origin: auth.origin || null,
+    userId: auth.userId || null,
+    dtsgLen: auth.dtsg ? String(auth.dtsg).length : 0,
+    lsdLen: auth.lsd ? String(auth.lsd).length : 0,
+    spinRFound: !!auth.spinR,
+    spinTFound: !!auth.spinT,
+  };
+}
+
 export async function handleCreateBm(request) {
   try {
     const body = await readJsonBody(request);
@@ -716,50 +733,43 @@ export async function handleUploadPicture(request) {
     if (!imageBuffer) return fail("Could not fetch any profile image");
 
     const extension = contentType.includes("jpeg") ? "jpg" : "png";
-    // Same GraphQL mutation the in-page BM tool uses (uploadBMPictureImpl) —
-    // the old /business/profile_picture/upload/ endpoint rejects requests
-    // with a generic Meta error ("couldn't process your request").
+    // Node-proven shape (legacy bmCreator.js upload-picture): multipart POST
+    // to the profile-picture upload endpoint with only fb_dtsg/av/__user/__a.
+    // This exact request worked with the Playwright-harvested session; the
+    // GraphQL-mutation variant is proven only in-page, not from Workers.
     const form = new FormData();
     form.append("fb_dtsg", auth.dtsg);
-    form.append("jazoest", jazoestFor(auth.dtsg));
-    form.append("lsd", auth.lsd || "22gT72ZZWzRVpbKLoSK-s2");
+    form.append("av", String(auth.userId));
     form.append("__user", String(auth.userId));
     form.append("__a", "1");
-    form.append("__req", "1j");
-    form.append("__spin_r", auth.spinR || "");
-    form.append("__spin_b", auth.spinB || "trunk");
-    form.append("__spin_t", auth.spinT || "");
-    form.append("fb_api_caller_class", "RelayModern");
-    form.append("fb_api_req_friendly_name", "BizKitSettingsUpdateBusinessProfilePictureMutation");
-    form.append("doc_id", "24069914029272386");
-    form.append("variables", JSON.stringify({ businessID: String(bmId), file: "file" }));
+    form.append("business_id", String(bmId));
     form.append(
-      "file",
+      "profile_picture",
       new Blob([imageBuffer], { type: contentType }),
       `photo.${extension}`,
     );
 
-    const fbRes = await fetch(`${auth.origin}/api/graphql/`, {
-      method: "POST",
-      headers: {
-        Cookie: cookieStr,
-        "User-Agent": FB_UA,
-        "x-requested-with": "XMLHttpRequest",
-        referer: `${auth.origin}/settings/info?business_id=${encodeURIComponent(bmId)}`,
+    const fbRes = await fetch(
+      `${auth.origin}/business/profile_picture/upload/?business_id=${encodeURIComponent(bmId)}`,
+      {
+        method: "POST",
+        headers: {
+          Cookie: cookieStr,
+          "User-Agent": FB_UA,
+          "x-requested-with": "XMLHttpRequest",
+          referer: `${auth.origin}/settings/info?business_id=${encodeURIComponent(bmId)}`,
+        },
+        body: form,
       },
-      body: form,
-    });
+    );
     const { json, text } = await fbJson(fbRes);
-    const errMsg =
-      findDeepError(json) ||
-      (!json && /"errors":\[/.test(text) ? "Facebook GraphQL error" : "");
-    const hasData =
-      json?.data && typeof json.data === "object" && Object.keys(json.data).length > 0;
-    if (fbRes.ok && json && !errMsg && hasData) {
+    const errMsg = findDeepError(json);
+    if (fbRes.ok && json && !errMsg) {
       return jsonResponse({ ok: true, image: usedUrl });
     }
     return fail(errMsg || `Upload rejected (HTTP ${fbRes.status})`, 200, {
       detail: text.slice(0, 200),
+      session: sessionSummary(auth),
     });
   } catch (error) {
     return fail(errorMessage(error), error.status || 200);
@@ -798,23 +808,14 @@ export async function handleUpdateInfo(request) {
         },
       },
     };
-    // Full Comet GraphQL body (same fields the in-page gql() helper sends:
-    // av/__bid/__user/__a + spin tokens). The minimal body alone made Meta
-    // answer with a non-JSON page, which the old check misread as success.
+    // Node-proven minimal body (legacy bmCreator.js sent exactly this and it
+    // worked with the Playwright-harvested session). Extra integrity params
+    // (av/spin/jazoest/lsd) with regex-extracted values risk Meta's generic
+    // rejection and are intentionally not sent.
     const formBody = new URLSearchParams({
-      av: String(auth.userId),
-      __aaid: "0",
-      __bid: String(bmId),
-      __user: String(auth.userId),
-      __a: "1",
-      fb_dtsg: auth.dtsg,
-      jazoest: jazoestFor(auth.dtsg),
-      lsd: auth.lsd || "",
-      __spin_r: auth.spinR || "",
-      __spin_b: auth.spinB || "trunk",
-      __spin_t: auth.spinT || "",
       variables: JSON.stringify(variables),
       doc_id: "10022067921177501",
+      fb_dtsg: auth.dtsg,
       fb_api_caller_class: "RelayModern",
       fb_api_req_friendly_name: "BizKitSettingsUpdateBusinessDetailsMutation",
       server_timestamps: "true",
@@ -829,13 +830,15 @@ export async function handleUpdateInfo(request) {
     if (!json || typeof json !== "object") {
       return fail(`Unexpected response from Facebook (HTTP ${fbRes.status}) — not JSON`, 200, {
         detail: text.slice(0, 200),
+        session: sessionSummary(auth),
       });
     }
     const errMsg = findDeepError(json);
-    if (errMsg) return fail(errMsg);
+    if (errMsg) return fail(errMsg, 200, { session: sessionSummary(auth) });
     if (!fbRes.ok) {
       return fail(`Facebook rejected the request (HTTP ${fbRes.status})`, 200, {
         detail: text.slice(0, 200),
+        session: sessionSummary(auth),
       });
     }
     const hasData =
@@ -843,6 +846,7 @@ export async function handleUpdateInfo(request) {
     if (!hasData) {
       return fail("Facebook returned no data — nothing was updated", 200, {
         detail: text.slice(0, 200),
+        session: sessionSummary(auth),
       });
     }
 

@@ -329,7 +329,11 @@ function AddInfoPanel({ cookies, onClose }) {
       setProgress(50);
       const picOk = !!r1.ok;
       if (picOk) addLog('✓ Picture uploaded', 'success');
-      else addLog(`⚠ Picture: ${r1.reason || 'Server rejected'}`, 'warn');
+      else {
+        addLog(`⚠ Picture: ${r1.reason || 'Server rejected'}`, 'warn');
+        if (r1.detail) addLog(`ℹ ${String(r1.detail).slice(0, 180)}`, 'info');
+        if (r1.session) addLog(`ℹ Session: ${JSON.stringify(r1.session)}`, 'info');
+      }
 
       setResult({ type:'info', msg:'⟳ Step 2/2: Updating business details...' });
       addLog('⟳ Updating business data...');
@@ -352,6 +356,8 @@ function AddInfoPanel({ cookies, onClose }) {
         });
       } else {
         addLog(`✗ ${r2.reason || 'Error'}`, 'error');
+        if (r2.detail) addLog(`ℹ ${String(r2.detail).slice(0, 180)}`, 'info');
+        if (r2.session) addLog(`ℹ Session: ${JSON.stringify(r2.session)}`, 'info');
         setResult({ type:'error', msg:`✗ فشل: ${r2.reason || 'Error'}` });
       }
     } catch (e) {
