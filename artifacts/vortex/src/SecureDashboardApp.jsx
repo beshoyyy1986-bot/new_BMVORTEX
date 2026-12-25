@@ -31,7 +31,7 @@ const AddPrimaryModal         = lazy(() => import("./components/AddPrimaryModal.
 
 const HEADER_LOGO_PATH = "/logo_vortex.png";
 const TELEGRAM_SUPPORT_URL = "https://t.me/BaBa_MeDia_0";
-const EXTENSION_DOWNLOAD_URL = "https://011ee1008d047340e2866da94fe2e7a0.r2.cloudflarestorage.com/extensions-cookies";
+const EXTENSION_DOWNLOAD_URL = "/downloads/VORTEX_Capture_extension.zip";
 
 // Routes that stay reachable without a session (the login wall skips them).
 const AUTH_ROUTES = ["/login", "/signup", "/forgot-password", "/reset-password"];
@@ -1223,10 +1223,11 @@ export default function SecureDashboardApp() {
                 <span className={`font-bold ${isDark ? "text-slate-200" : "text-slate-700"}`}>{t("online")}</span>
               </div>
 
-              <a href={EXTENSION_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer" download
+              <a href={EXTENSION_DOWNLOAD_URL} download="VORTEX_Capture_extension.zip"
+                onClick={() => setMsg(t("download_extension_started"))}
                 title={t("download_extension_hint")}
                 aria-label={t("download_extension_hint")}
-                className="group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl bg-gradient-to-r from-[#f7e08c] via-[#d9a521] to-[#b8860b] px-3 py-1.5 text-xs font-black text-[#231803] shadow-[0_2px_10px_rgba(217,165,33,0.35)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_6px_20px_rgba(217,165,33,0.55)] hover:brightness-110 active:translate-y-0 focus:outline-none focus:ring-2 focus:ring-[#d9a521]/70"
+                className="group relative inline-flex items-center gap-1.5 overflow-hidden rounded-xl bg-gradient-to-r from-[#4ade80] via-[#16a34a] to-[#15803d] px-3 py-1.5 text-xs font-black text-white shadow-[0_2px_10px_rgba(34,197,94,0.4)] transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[0_6px_20px_rgba(34,197,94,0.6)] hover:brightness-110 active:translate-y-0 focus:outline-none focus:ring-2 focus:ring-green-400/70"
               >
                 <span aria-hidden="true" className="pointer-events-none absolute inset-0 -translate-x-full bg-gradient-to-r from-transparent via-white/40 to-transparent transition-transform duration-700 group-hover:translate-x-full" />
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="relative flex-shrink-0 transition-transform duration-300 group-hover:translate-y-0.5" aria-hidden="true">
