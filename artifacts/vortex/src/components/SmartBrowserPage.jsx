@@ -204,6 +204,31 @@ export default function SmartBrowserPage({ onClose, closeLabel }) {
     ? (expanded ? fullViewUrl(viewed.live_url) : viewed.live_url)
     : null;
 
+  // Keep the in-browser tools alive across navigations. Server-side CDP
+  // script registrations do not survive page changes or new tabs, so
+  // while a session is being viewed we ask the server every few seconds
+  // to re-apply whichever tool is missing from the current document
+  // (tool code and the CDP connection stay server-side; this page never
+  // sees them). Fire-and-forget: failures retry on the next tick.
+  const viewedId = viewed?.id ?? null;
+  useEffect(() => {
+    if (!viewedId) return;
+    let alive = true;
+    const kick = () => {
+      if (!alive || document.hidden) return;
+      api.post("/reinject", { id: viewedId }).catch(() => {});
+    };
+    kick();
+    const interval = setInterval(kick, 10_000);
+    const onVisible = () => { if (!document.hidden) kick(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [viewedId]);
+
   // Stop one session even while the page is unloading. sendBeacon cannot set
   // an Authorization header, so the access token travels in the body (the
   // Edge Function accepts either header or body token for /stop).

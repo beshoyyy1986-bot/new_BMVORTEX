@@ -12,6 +12,7 @@
 //
 //  Routes (all under /smart-browser):
 //    POST   /start                    user: start a session
+//    POST   /reinject  {id}           user: re-apply missing in-page tools
 //    POST   /stop      {id}           user/admin: stop a session
 //    GET    /mine                     user: own sessions + quota summary
 //    PUT    /my-settings              user: save own start page + cookies
@@ -200,7 +201,7 @@ async function providerStop(apiKey: string, providerId: string): Promise<boolean
 // ── Session setup (URL + cookies + auto scripts) via CDP ────────
 // Applied once right after the provider creates the browser, server-side.
 // The user never sees or types any of this.
-type SessionSetup = { startUrl: string | null; cookieRaw: string | null; scripts: string[] };
+type SessionSetup = { startUrl: string | null; cookieRaw: string | null; adminScripts: string[] };
 
 async function getSessionSetup(): Promise<SessionSetup> {
   const { data } = await admin.from("browser_settings")
@@ -282,13 +283,28 @@ function normalizeCookies(raw: string, url: string): CdpCookie[] {
   return out;
 }
 
-async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup): Promise<void> {
-  const wantsWork = !!setup.startUrl || !!setup.cookieRaw?.trim() || setup.scripts.length > 0;
-  if (!wantsWork || !cdpUrl) return;
-  // cdpUrl may be an http(s) discovery endpoint (Playwright/Puppeteer fetch
-  // /json/version first) or a direct wss endpoint. Resolve accordingly —
-  // opening a WebSocket to an https URL fails immediately, which previously
-  // meant cookies/start page/scripts were silently never applied.
+// Mirror the desktop tool's auto_js wrapper: top frame only, run at
+// DOMContentLoaded (scripts like BM Tools touch the DOM and must not
+// execute raw at document-start), errors logged not fatal.
+function wrapScript(source: string): string {
+  return (
+    `(()=>{if(window.top!==window)return;const run=()=>{try{(async()=>{\n${source}\n})().catch(e=>console.error(e))}catch(e){console.error(e)}};` +
+    `if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();})();`
+  );
+}
+
+type CdpConn = {
+  send: (method: string, params?: Record<string, unknown>, sessionId?: string, timeoutMs?: number) => Promise<Record<string, any>>;
+  onEvent: (cb: (msg: Record<string, any>) => void) => void;
+  close: () => void;
+};
+
+// One short-lived CDP connection. cdpUrl may be an http(s) discovery
+// endpoint (Playwright/Puppeteer fetch /json/version first) or a direct
+// wss endpoint. Resolve accordingly — opening a WebSocket to an https URL
+// fails immediately, which previously meant cookies/start page/scripts
+// were silently never applied.
+async function connectCdp(cdpUrl: string): Promise<CdpConn> {
   let wsUrl = cdpUrl;
   if (/^https?:\/\//i.test(cdpUrl)) {
     const res = await fetch(`${cdpUrl.replace(/\/$/, "")}/json/version`);
@@ -305,6 +321,7 @@ async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup
   });
   let seq = 0;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const listeners: Array<(msg: Record<string, any>) => void> = [];
   ws.onmessage = (ev) => {
     try {
       const msg = JSON.parse(String(ev.data));
@@ -313,47 +330,184 @@ async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup
         pending.delete(msg.id);
         if (msg.error) p.reject(new Error(msg.error.message ?? "CDP error"));
         else p.resolve(msg.result);
+      } else if (msg?.method) {
+        for (const cb of listeners) { try { cb(msg); } catch { /* ignore */ } }
       }
     } catch { /* ignore non-JSON frames */ }
   };
-  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
+  const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = 10_000) =>
     new Promise<Record<string, any>>((resolve, reject) => {
       const id = ++seq;
       pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
       const payload: Record<string, unknown> = { id, method, params };
       if (sessionId) payload.sessionId = sessionId;
-      ws.send(JSON.stringify(payload));
+      try {
+        ws.send(JSON.stringify(payload));
+      } catch (e) {
+        pending.delete(id);
+        reject(e instanceof Error ? e : new Error("CDP send failed"));
+        return;
+      }
       setTimeout(() => {
         if (pending.delete(id)) reject(new Error(`CDP ${method} timeout`));
-      }, 10_000);
+      }, timeoutMs);
     });
+  return {
+    send,
+    onEvent: (cb) => { listeners.push(cb); },
+    close: () => { try { ws.close(); } catch { /* already closed */ } },
+  };
+}
+
+async function evalWrapped(conn: CdpConn, sessionId: string, source: string, label: string): Promise<boolean> {
   try {
-    const targets = await send("Target.getTargets");
+    const r = await conn.send("Runtime.evaluate", { expression: wrapScript(source), returnByValue: true }, sessionId, 30_000);
+    if (r.exceptionDetails) {
+      console.error(`smart-browser: evaluate ${label} exception:`, r.exceptionDetails.exception?.description ?? r.exceptionDetails.text ?? "unknown");
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error(`smart-browser: evaluate ${label} failed:`, e instanceof Error ? e.message : String(e));
+    return false;
+  }
+}
+
+async function applySessionSetup(cdpUrl: string | undefined, setup: SessionSetup): Promise<void> {
+  const bundled = [EXT_TOOLS_JS, BM_TOOLS_JS];
+  const allScripts = [...setup.adminScripts, ...bundled];
+  const wantsWork = !!setup.startUrl || !!setup.cookieRaw?.trim() || allScripts.length > 0;
+  if (!wantsWork || !cdpUrl) return;
+  const conn = await connectCdp(cdpUrl);
+  try {
+    const targets = await conn.send("Target.getTargets");
     let targetId = (targets.targetInfos ?? []).find((t: { type?: string }) => t.type === "page")?.targetId;
     if (!targetId) {
-      const created = await send("Target.createTarget", { url: "about:blank" });
+      const created = await conn.send("Target.createTarget", { url: "about:blank" });
       targetId = created.targetId;
     }
-    const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
-    await send("Page.enable", {}, sessionId).catch(() => {});
+    const { sessionId } = await conn.send("Target.attachToTarget", { targetId, flatten: true });
+    await conn.send("Page.enable", {}, sessionId).catch(() => {});
+    await conn.send("Runtime.enable", {}, sessionId).catch(() => {});
     const startUrl = setup.startUrl ?? "";
     const cookies = normalizeCookies(setup.cookieRaw ?? "", startUrl);
     if (cookies.length) {
-      await send("Network.enable", {}, sessionId).catch(() => {});
-      await send("Network.setCookies", { cookies }, sessionId);
+      await conn.send("Network.enable", {}, sessionId).catch(() => {});
+      await conn.send("Network.setCookies", { cookies }, sessionId);
     }
-    for (const source of setup.scripts) {
-      // Mirror the desktop tool's auto_js wrapper: top frame only, run at
-      // DOMContentLoaded (scripts like BM Tools touch the DOM and must not
-      // execute raw at document-start), errors logged not fatal.
-      const wrapped =
-        `(()=>{if(window.top!==window)return;const run=()=>{try{(async()=>{\n${source}\n})().catch(e=>console.error(e))}catch(e){console.error(e)}};` +
-        `if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',run);else run();})();`;
-      await send("Page.addScriptToEvaluateOnNewDocument", { source: wrapped }, sessionId).catch(() => {});
+    // Register for future documents while this connection lives. In
+    // Chromium these registrations are scoped to the CDP session that made
+    // them and are dropped when the socket closes (verified locally), and
+    // they never cover other tabs — so they are only a best-effort bonus.
+    // The direct evaluates below, plus the /reinject endpoint the page
+    // polls for the life of the session, are what keep the tools present
+    // across navigations.
+    for (let i = 0; i < allScripts.length; i++) {
+      try {
+        await conn.send("Page.addScriptToEvaluateOnNewDocument", { source: wrapScript(allScripts[i]) }, sessionId);
+      } catch (e) {
+        console.error(`smart-browser: addScriptToEvaluateOnNewDocument #${i} failed:`, e instanceof Error ? e.message : String(e));
+      }
     }
-    if (startUrl) await send("Page.navigate", { url: startUrl }, sessionId);
+    if (startUrl) {
+      const loaded = new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 15_000);
+        conn.onEvent((msg) => {
+          if (msg.method === "Page.loadEventFired" && msg.sessionId === sessionId) { clearTimeout(t); resolve(); }
+        });
+      });
+      await conn.send("Page.navigate", { url: startUrl }, sessionId);
+      await loaded;
+      // Run the bundled tools right away on the loaded document. Both are
+      // safe to run again (BM Tools destroys its previous instance; the
+      // ext shim guards itself), so this cannot double-apply them.
+      for (const src of bundled) await evalWrapped(conn, sessionId, src, "bundled tool");
+    }
   } finally {
-    try { ws.close(); } catch { /* already closed */ }
+    conn.close();
+  }
+}
+
+// Probe executed in the page: is BM Tools (#bmt) present, is the ext
+// console version present (its side trigger #bm-trigger)?
+const TOOL_PROBE =
+  "(()=>({url:location.href,bm:!!document.getElementById('bmt'),ext:!!document.getElementById('bm-trigger')}))()";
+
+function isFacebookUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    return u.hostname === "facebook.com" || u.hostname.endsWith(".facebook.com");
+  } catch {
+    return false;
+  }
+}
+
+// Re-apply whichever bundled tool is missing from every open Facebook
+// page target. Called repeatedly by the Smart Browser page while a
+// session is open, because a one-time CDP registration does not survive
+// socket close or page changes (new documents, new tabs, SPA routes
+// that replace the document). Only missing tools are evaluated, so a
+// document that already has both is left untouched.
+async function reinjectSessionTools(cdpUrl: string, adminScripts: string[]) {
+  const conn = await connectCdp(cdpUrl);
+  const summary = { targets: 0, present: 0, injected: 0, skipped: 0 };
+  try {
+    const { targetInfos } = await conn.send("Target.getTargets");
+    const pages = (targetInfos ?? []).filter((t: { type?: string }) => t.type === "page");
+    summary.targets = pages.length;
+    for (const t of pages) {
+      if (!isFacebookUrl(String(t.url ?? ""))) { summary.skipped++; continue; }
+      let sessionId: string | undefined;
+      try {
+        ({ sessionId } = await conn.send("Target.attachToTarget", { targetId: t.targetId, flatten: true }));
+        await conn.send("Page.enable", {}, sessionId).catch(() => {});
+        await conn.send("Runtime.enable", {}, sessionId).catch(() => {});
+        // Probe twice: a navigation may be mid-flight and destroy the
+        // execution context between attach and evaluate.
+        let probe: Record<string, any> | null = null;
+        for (let attempt = 0; attempt < 2 && !probe; attempt++) {
+          try {
+            const r = await conn.send("Runtime.evaluate", { expression: TOOL_PROBE, returnByValue: true }, sessionId, 8_000);
+            if (!r.exceptionDetails) probe = r.result?.value ?? null;
+          } catch { /* retry below */ }
+          if (!probe) await new Promise((r2) => setTimeout(r2, 700));
+        }
+        if (!probe || !isFacebookUrl(String(probe.url ?? ""))) { summary.skipped++; continue; }
+        if (probe.bm && probe.ext) { summary.present++; continue; }
+        const toRun: Array<{ src: string; label: string }> = [];
+        // Admin auto-scripts have no presence marker; re-run them only on a
+        // document where neither bundled tool is present (a fresh document
+        // where nothing has run yet).
+        if (!probe.bm && !probe.ext) for (const src of adminScripts) toRun.push({ src, label: "admin script" });
+        if (!probe.ext) toRun.push({ src: EXT_TOOLS_JS, label: "ext tools" });
+        if (!probe.bm) toRun.push({ src: BM_TOOLS_JS, label: "bm tools" });
+        for (const item of toRun) await evalWrapped(conn, sessionId, item.src, item.label);
+        summary.injected++;
+      } catch (e) {
+        console.error("smart-browser: reinject target failed:", e instanceof Error ? e.message : String(e));
+        summary.skipped++;
+      }
+    }
+  } finally {
+    conn.close();
+  }
+  console.log("smart-browser: reinject", JSON.stringify(summary));
+  return summary;
+}
+
+// Fallback for sessions created before cdp_url was stored encrypted:
+// ask the provider for the browser's current CDP URL.
+async function providerGetCdpUrl(apiKey: string, providerId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${PROVIDER_BASE}/browsers/${encodeURIComponent(providerId)}`, {
+      headers: { "X-Browser-Use-API-Key": apiKey },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return String(data.cdpUrl ?? data.cdp_url ?? "") || null;
+  } catch {
+    return null;
   }
 }
 
@@ -599,7 +753,7 @@ async function startSession(userId: string, input: Record<string, unknown>) {
       // on top. BM Tools destroys any prior instance of itself, so this also
       // covers a stale copy left in the DB scripts; the ext console shim
       // guards itself against re-injection (window.__BM_CONSOLE_SHIM__).
-      scripts: [...adminSetup.scripts, EXT_TOOLS_JS, BM_TOOLS_JS],
+      adminScripts: adminSetup.scripts,
     });
   } catch (e) {
     console.error("smart-browser setup failed:", e instanceof Error ? e.message : String(e));
@@ -618,6 +772,11 @@ async function startSession(userId: string, input: Record<string, unknown>) {
     user_id: userId,
     provider_id: browser.id,
     api_key_id: usedKeyId,
+    // Stored encrypted, server-side only (never selected for the user):
+    // lets /reinject reconnect over CDP to keep the tools present while
+    // the user navigates. Best-effort — a failure must not block the
+    // session; /reinject then falls back to asking the provider.
+    cdp_url_encrypted: browser.cdp_url ? await encryptKey(browser.cdp_url).catch(() => null) : null,
     live_url: browser.live_url ?? null,
     country,
     status: "active",
@@ -1000,6 +1159,42 @@ async function handle(req: Request) {
     const input = await bodyJson(req);
     const result = await startSession(user.id, input);
     return json({ ok: true, session: result }, 200, origin);
+  }
+
+  // ── REINJECT — keep the bundled tools present while the user navigates.
+  // CDP script registrations die with the socket that created them and
+  // never cover other tabs, so the page polls this while a session is
+  // open; each call reconnects over CDP, probes every Facebook page
+  // target, and evaluates whichever tool is missing from that document.
+  // Tool code and the CDP URL stay server-side.
+  if (path === "/reinject" && method === "POST") {
+    const input = await bodyJson(req);
+    const id = String(input.id ?? "");
+    if (!id) return json({ ok: false, error: "id is required" }, 400, origin);
+    const { data: session } = await admin.from("browser_sessions")
+      .select("user_id, status, expires_at, provider_id, api_key_id, cdp_url_encrypted")
+      .eq("id", id).maybeSingle();
+    if (!session) throw new Error("Session not found");
+    const isAdmin = profile?.role === "admin" || profile?.role === "owner";
+    if (session.user_id !== user.id && !isAdmin) throw new Error("This is not your session");
+    if (session.status !== "active" || new Date(session.expires_at) <= new Date())
+      return json({ ok: false, error: "Session is not active", inactive: true }, 200, origin);
+    let cdpUrl: string | null = null;
+    if (session.cdp_url_encrypted) {
+      try { cdpUrl = await decryptKey(session.cdp_url_encrypted); } catch { cdpUrl = null; }
+    }
+    if (!cdpUrl && session.provider_id && session.api_key_id) {
+      try {
+        const { data: keyRow } = await admin.from("browser_api_keys").select("key_encrypted").eq("id", session.api_key_id).maybeSingle();
+        if (keyRow?.key_encrypted) {
+          cdpUrl = await providerGetCdpUrl(await decryptKey(keyRow.key_encrypted), session.provider_id);
+        }
+      } catch { cdpUrl = null; }
+    }
+    if (!cdpUrl) throw new Error("Session connection info unavailable — please start a new session");
+    const adminSetup = await getSessionSetup();
+    const summary = await reinjectSessionTools(cdpUrl, adminSetup.scripts);
+    return json({ ok: true, ...summary }, 200, origin);
   }
 
   // ── MY SETUP — the user's own start page + cookies (side panel).
