@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import PropTypes from 'prop-types';
+import SnapshotCapture from './SnapshotCapture.jsx';
 
 const C = {
   bg:'#0a0c10', card:'#12151c', panel:'#171c25', input:'#232a38',
@@ -19,8 +20,25 @@ function StatusTag({ type='info', children }) {
 }
 StatusTag.propTypes = { type:PropTypes.string, children:PropTypes.node };
 
+// Dropdown of the ad/payment accounts resolved from the snapshot — replaces
+// the old manual "Payment / Ad Account ID" text field.
+function AccSelect({ adAccounts, value, onChange, disabled }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={{ ...inputCls, flex:1 }} disabled={disabled}>
+      <option value="">— اختر حساب إعلاني —</option>
+      {adAccounts.map(a => (
+        <option key={a.id} value={a.id}>
+          {a.name || a.id} (act_{a.id}){a.currency ? ` · ${a.currency}` : ''}
+        </option>
+      ))}
+    </select>
+  );
+}
+AccSelect.propTypes = { adAccounts:PropTypes.array.isRequired, value:PropTypes.string.isRequired, onChange:PropTypes.func.isRequired, disabled:PropTypes.bool };
+
 export default function RemovePaymentModal({ onClose }) {
-  const [cookies, setCookies]   = useState('');
+  const [snapshot, setSnapshot]   = useState(null);
+  const [adAccounts, setAdAccounts] = useState([]);
   const [accountId, setAccountId] = useState('');
   const [cards, setCards]       = useState([]);
   const [checked, setChecked]   = useState({});
@@ -28,14 +46,19 @@ export default function RemovePaymentModal({ onClose }) {
   const [log, setLog]           = useState([]);
   const [loading, setLoading]   = useState(false);
 
+  function handleResolved({ snapshot: snap, adAccounts: accs }) {
+    setSnapshot(snap);
+    setAdAccounts(accs);
+  }
+
   const addLog = (msg, type='info') => setLog(prev => [{ msg, type, t: new Date().toLocaleTimeString('en',{hour12:false}) }, ...prev.slice(0,50)]);
 
   const fetchCards = async () => {
-    if (!cookies.trim()) return setStatus({ type:'error', msg:'أدخل الكوكيز أولاً ↑' });
-    if (!accountId.trim()) return setStatus({ type:'error', msg:'أدخل Account ID' });
+    if (!snapshot) return setStatus({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
+    if (!accountId) return setStatus({ type:'error', msg:'اختر حساب إعلاني' });
     setLoading(true); setStatus({ type:'info', msg:'⟳ جاري جلب طرق الدفع...' }); setCards([]);
     try {
-      const r = await fetch('/api/payments/fetch-cards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cookies, account_id: accountId.trim() }) });
+      const r = await fetch('/api/payments/fetch-cards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ snapshot, account_id: accountId }) });
       const d = await r.json();
       if (!d.ok) { setStatus({ type:'error', msg:'✗ ' + d.reason }); addLog('✗ ' + d.reason, 'error'); }
       else {
@@ -57,7 +80,7 @@ export default function RemovePaymentModal({ onClose }) {
     for (const card of selected) {
       addLog(`🗑 ${card.name}`);
       try {
-        const r = await fetch('/api/payments/remove-card', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cookies, account_id: accountId.trim(), card_id: card.id }) });
+        const r = await fetch('/api/payments/remove-card', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ snapshot, account_id: accountId, card_id: card.id }) });
         const d = await r.json();
         if (d.ok) { ok++; addLog(`✓ Deleted: ${card.name}`, 'success'); }
         else { fail++; addLog(`✗ ${card.name}: ${d.reason}`, 'error'); }
@@ -89,19 +112,14 @@ export default function RemovePaymentModal({ onClose }) {
 
       {/* Body */}
       <div style={{ flex:1, overflowY:'auto', padding:'16px 20px', display:'flex', flexDirection:'column', gap:12 }}>
-        {/* Cookies */}
-        <div style={{ background:C.panel, border:`1px solid rgba(245,158,11,0.45)`, borderRadius:12, padding:14, boxShadow:'0 1px 2px rgba(0,0,0,0.45), 0 6px 18px -8px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.05)' }}>
-          <div style={{ fontSize:11, fontWeight:700, color:C.gold, letterSpacing:'.08em', marginBottom:6, fontFamily:"'Share Tech Mono',monospace" }}>◈ COOKIES</div>
-          <label style={labelCls}>أدخل كوكيز الفيسبوك (نص أو JSON)</label>
-          <textarea value={cookies} onChange={e=>setCookies(e.target.value)} placeholder="c_user=...; xs=...; datr=..." rows={3}
-            style={{ ...inputCls, resize:'vertical', lineHeight:1.5 }} />
-        </div>
+        {/* Shared connect-via-extension panel */}
+        <SnapshotCapture onResolved={handleResolved} label="الاتصال" />
 
-        {/* Account ID */}
+        {/* Account picker */}
         <div style={{ background:C.panel, border:`1px solid ${C.border}`, borderRadius:12, padding:14, boxShadow:'0 1px 2px rgba(0,0,0,0.45), 0 6px 18px -8px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.05)' }}>
-          <label style={labelCls}>◈ PAYMENT / AD ACCOUNT ID</label>
+          <label style={labelCls}>◈ الحساب الإعلاني</label>
           <div style={{ display:'flex', gap:8 }}>
-            <input value={accountId} onChange={e=>setAccountId(e.target.value)} placeholder="مثال: 1234567890" style={{ ...inputCls, flex:1 }} />
+            <AccSelect adAccounts={adAccounts} value={accountId} onChange={setAccountId} disabled={loading} />
             <button onClick={fetchCards} disabled={loading} style={{ padding:'7px 14px', background:`linear-gradient(135deg,${C.gold},${C.goldH})`, border:'none', borderRadius:7, color:'#111', fontWeight:800, fontSize:12.5, cursor:'pointer', flexShrink:0 }}>
               {loading ? '⟳' : '🔍 FETCH'}
             </button>

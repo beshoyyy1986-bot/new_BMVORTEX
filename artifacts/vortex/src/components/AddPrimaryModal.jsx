@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import PropTypes from 'prop-types';
+import SnapshotCapture from './SnapshotCapture.jsx';
 
 const C = {
   bg:'#0a0c10', panel:'#171c25', input:'#232a38',
@@ -17,8 +18,39 @@ function StatusTag({ type='info', children }) {
 }
 StatusTag.propTypes = { type:PropTypes.string, children:PropTypes.node };
 
+// Dropdown of the ad/payment accounts resolved from the snapshot. Shown
+// instead of a manual Account ID field — the user picks from their own real
+// ad accounts instead of typing an id by hand.
+function AccSelect({ adAccounts, value, onChange, disabled }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={inputCls} disabled={disabled}>
+      <option value="">— اختر حساب إعلاني —</option>
+      {adAccounts.map(a => (
+        <option key={a.id} value={a.id}>
+          {a.name || a.id} (act_{a.id}){a.currency ? ` · ${a.currency}` : ''}
+        </option>
+      ))}
+    </select>
+  );
+}
+AccSelect.propTypes = { adAccounts:PropTypes.array.isRequired, value:PropTypes.string.isRequired, onChange:PropTypes.func.isRequired, disabled:PropTypes.bool };
+
+// Dropdown of the businesses resolved from the snapshot. Optional here — the
+// server auto-detects the business from the session when left unset.
+function BizSelect({ businesses, value, onChange, disabled }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={inputCls} disabled={disabled}>
+      <option value="">— بدون (يُكتشف تلقائياً) —</option>
+      {businesses.map(b => (
+        <option key={b.id} value={b.id}>{b.name || b.id} ({b.id})</option>
+      ))}
+    </select>
+  );
+}
+BizSelect.propTypes = { businesses:PropTypes.array.isRequired, value:PropTypes.string.isRequired, onChange:PropTypes.func.isRequired, disabled:PropTypes.bool };
+
 // ── Add Primary CC tab ─────────────────────────────────────────────────────
-function AddPrimaryTab({ cookies }) {
+function AddPrimaryTab({ snapshot, adAccounts }) {
   const [accountId, setAccountId] = useState('');
   const [cards, setCards]         = useState([]);
   const [selectedId, setSelectedId] = useState('');
@@ -29,12 +61,12 @@ function AddPrimaryTab({ cookies }) {
   const addLog = (msg, type='info') => setLog(prev => [{ msg, type, t: new Date().toLocaleTimeString('en',{hour12:false}) }, ...prev.slice(0,50)]);
 
   const fetchCards = async () => {
-    if (!cookies.trim()) return setStatus({ type:'error', msg:'أدخل الكوكيز أولاً ↑' });
-    if (!accountId.trim()) return setStatus({ type:'error', msg:'أدخل Account ID' });
+    if (!snapshot) return setStatus({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
+    if (!accountId) return setStatus({ type:'error', msg:'اختر حساب إعلاني' });
     setLoading(true); setStatus({ type:'info', msg:'⟳ جاري جلب طرق الدفع...' });
     addLog('Fetching...');
     try {
-      const r = await fetch('/api/payments/fetch-cards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cookies, account_id: accountId.trim() }) });
+      const r = await fetch('/api/payments/fetch-cards', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ snapshot, account_id: accountId }) });
       const d = await r.json();
       if (!d.ok) { setStatus({ type:'error', msg:'✗ ' + d.reason }); addLog('✗ ' + d.reason, 'error'); }
       else {
@@ -56,7 +88,7 @@ function AddPrimaryTab({ cookies }) {
     addLog(`⭐ ${card?.name || selectedId}`);
     setStatus({ type:'info', msg:'⟳ Setting primary...' });
     try {
-      const r = await fetch('/api/payments/set-primary', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cookies, account_id: accountId.trim(), card_id: selectedId }) });
+      const r = await fetch('/api/payments/set-primary', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ snapshot, account_id: accountId, card_id: selectedId }) });
       const d = await r.json();
       if (d.ok) { addLog(`✓ Primary set: ${card?.name}`, 'success'); setStatus({ type:'success', msg:`✓ تم تعيين "${card?.name || selectedId}" كطريقة دفع أساسية!` }); }
       else { addLog(`✗ ${d.reason}`, 'error'); setStatus({ type:'error', msg:'✗ ' + d.reason }); }
@@ -71,9 +103,9 @@ function AddPrimaryTab({ cookies }) {
       </div>
 
       <div>
-        <label style={labelCls}>◈ ACCOUNT ID</label>
+        <label style={labelCls}>◈ الحساب الإعلاني</label>
         <div style={{ display:'flex', gap:8 }}>
-          <input value={accountId} onChange={e=>setAccountId(e.target.value)} placeholder="Payment / Ad Account ID" style={{ ...inputCls, flex:1 }} />
+          <AccSelect adAccounts={adAccounts} value={accountId} onChange={setAccountId} disabled={loading} />
           <button onClick={fetchCards} disabled={loading} style={{ padding:'7px 14px', background:`linear-gradient(135deg,${C.gold},${C.goldH})`, border:'none', borderRadius:7, color:'#111', fontWeight:800, fontSize:12.5, cursor:'pointer', flexShrink:0 }}>
             {loading ? '⟳' : '🔍 FETCH'}
           </button>
@@ -116,19 +148,19 @@ function AddPrimaryTab({ cookies }) {
     </div>
   );
 }
-AddPrimaryTab.propTypes = { cookies: PropTypes.string };
+AddPrimaryTab.propTypes = { snapshot: PropTypes.object, adAccounts: PropTypes.array.isRequired };
 
 // ── Switch Old BM tab ──────────────────────────────────────────────────────
-function SwitchOldTab({ cookies }) {
+function SwitchOldTab({ snapshot, businesses }) {
   const [bizId, setBizId]   = useState('');
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
 
   const switchOld = async () => {
-    if (!cookies.trim()) return setStatus({ type:'error', msg:'أدخل الكوكيز أولاً ↑' });
+    if (!snapshot) return setStatus({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
     setLoading(true); setStatus({ type:'info', msg:'⟳ Switching to old BM UI...' });
     try {
-      const r = await fetch('/api/payments/switch-old', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ cookies, biz_id: bizId.trim() || undefined }) });
+      const r = await fetch('/api/payments/switch-old', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ snapshot, biz_id: bizId || undefined }) });
       const d = await r.json();
       if (d.ok) {
         setStatus({ type:'success', msg:`✓ تم! جاري التوجيه...\n↪ ${d.redirect}` });
@@ -145,8 +177,8 @@ function SwitchOldTab({ cookies }) {
       </div>
 
       <div>
-        <label style={labelCls}>◈ BUSINESS ID (اختياري — يُكتشف تلقائياً)</label>
-        <input value={bizId} onChange={e=>setBizId(e.target.value)} placeholder="يُكتشف تلقائياً من الكوكيز" style={inputCls} />
+        <label style={labelCls}>◈ BUSINESS (اختياري — يُكتشف تلقائياً إن تُرك فارغاً)</label>
+        <BizSelect businesses={businesses} value={bizId} onChange={setBizId} disabled={loading} />
       </div>
 
       {status && <StatusTag type={status.type}>{status.msg}</StatusTag>}
@@ -161,12 +193,20 @@ function SwitchOldTab({ cookies }) {
     </div>
   );
 }
-SwitchOldTab.propTypes = { cookies: PropTypes.string };
+SwitchOldTab.propTypes = { snapshot: PropTypes.object, businesses: PropTypes.array.isRequired };
 
 // ── Main modal ─────────────────────────────────────────────────────────────
 export default function AddPrimaryModal({ onClose, defaultTab = 'primary' }) {
-  const [cookies, setCookies] = useState('');
-  const [activeTab, setActiveTab] = useState(defaultTab);
+  const [snapshot, setSnapshot]     = useState(null);
+  const [businesses, setBusinesses] = useState([]);
+  const [adAccounts, setAdAccounts] = useState([]);
+  const [activeTab, setActiveTab]   = useState(defaultTab);
+
+  function handleResolved({ snapshot: snap, businesses: biz, adAccounts: accs }) {
+    setSnapshot(snap);
+    setBusinesses(biz);
+    setAdAccounts(accs);
+  }
 
   const tabs = [
     { key:'primary', label:'⭐ ADD PRIMARY CC', logo:'/add_primary_cc.png', glow:'rgba(245,158,11,0.5)' },
@@ -201,17 +241,13 @@ export default function AddPrimaryModal({ onClose, defaultTab = 'primary' }) {
           ))}
         </div>
 
-        {/* Cookies */}
-        <div style={{ background:C.panel, border:`1px solid rgba(245,158,11,0.45)`, borderRadius:12, padding:14, boxShadow:'0 1px 2px rgba(0,0,0,0.45), 0 6px 18px -8px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.05)' }}>
-          <div style={{ fontSize:11, fontWeight:700, color:C.gold, letterSpacing:'.08em', marginBottom:6, fontFamily:"'Share Tech Mono',monospace" }}>◈ COOKIES — مشترك للأداتين</div>
-          <textarea value={cookies} onChange={e=>setCookies(e.target.value)} placeholder="c_user=...; xs=...; datr=..." rows={3}
-            style={{ ...inputCls, resize:'vertical', lineHeight:1.5 }} />
-        </div>
+        {/* Shared connect-via-extension panel */}
+        <SnapshotCapture onResolved={handleResolved} label="الاتصال — مشترك للأداتين" />
 
         {/* Active tab content */}
         {activeTab === 'primary'
-          ? <AddPrimaryTab cookies={cookies} />
-          : <SwitchOldTab cookies={cookies} />
+          ? <AddPrimaryTab snapshot={snapshot} adAccounts={adAccounts} />
+          : <SwitchOldTab snapshot={snapshot} businesses={businesses} />
         }
       </div>
     </div>

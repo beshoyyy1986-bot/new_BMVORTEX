@@ -4,7 +4,7 @@
  * cookies supplied by the client (same pattern as ccFromBm.js).
  */
 import express from 'express';
-import { buildCookieHeader, getSession, extractBusinessId } from '../../utils/metaTokens.js';
+import { buildCookieHeader, getSession, extractBusinessId, sessionFromSnapshot } from '../../utils/metaTokens.js';
 
 const router = express.Router();
 
@@ -12,6 +12,16 @@ const router = express.Router();
 const cookiesToHeader = (raw) => { try { return buildCookieHeader(raw); } catch (_) { return ''; } };
 // normalize bm_id — accepts a link, business_id/bid/bm_id param, or bare ID
 const normBiz = (v) => (v ? (extractBusinessId(v) || v) : v);
+
+// Resolve the Facebook session either from a BM Capture extension snapshot
+// (no network call, no Playwright — preferred) or, for back-compat, from raw
+// cookies via getSession() (Playwright-first, needs a real browser on the
+// host). Pass only `snapshot` from the client to stay fully Playwright-free.
+async function resolveAuth(body, cookieStr) {
+  if (body?.snapshot) return sessionFromSnapshot(body.snapshot);
+  if (cookieStr) return getSession(cookieStr);
+  return null;
+}
 
 // Facebook prefixes JSON responses with `for (;;);` to block JSON hijacking,
 // which makes res.json() throw. Parse the raw text instead so a successful
@@ -102,13 +112,14 @@ async function listBusinessAdAccounts(auth, cookieStr, bmId) {
 
 // ── POST /api/bm-creator/create-bm ────────────────────────────────────────
 router.post('/create-bm', async (req, res) => {
-  const { cookies, timezone_id = '1', name } = req.body || {};
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies provided' });
+  const { cookies, timezone_id = '1', name, snapshot } = req.body || {};
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'No valid Facebook session found' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const bmName = name || pickName();
     const email  = Math.random().toString(36).substring(2, 10) + '@mailto.plus';
@@ -121,7 +132,7 @@ router.post('/create-bm', async (req, res) => {
 
     const fbRes = await fetch(`${auth.origin}/business/create_account`, {
       method: 'POST',
-      headers: { cookie: cookieStr, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
+      headers: { cookie: sessionCookie, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const { json } = await fbJson(fbRes);
@@ -147,14 +158,15 @@ router.post('/create-bm', async (req, res) => {
 
 // ── POST /api/bm-creator/create-ad-acc ────────────────────────────────────
 router.post('/create-ad-acc', async (req, res) => {
-  const { cookies, currency = 'USD', name } = req.body || {};
+  const { cookies, currency = 'USD', name, snapshot } = req.body || {};
   const bm_id = normBiz((req.body || {}).bm_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies provided' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'No valid Facebook session found' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const bmId = bm_id || auth.bizId;
     if (!bmId) return res.json({ ok: false, reason: 'Business ID not found — enter manually' });
@@ -174,7 +186,7 @@ router.post('/create-ad-acc', async (req, res) => {
 
     const fbRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { cookie: cookieStr, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
+      headers: { cookie: sessionCookie, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const { json } = await fbJson(fbRes);
@@ -191,7 +203,7 @@ router.post('/create-ad-acc', async (req, res) => {
     // could not parse. Confirm against the business's actual ad account list
     // before reporting a failure the user can see is wrong.
     await new Promise(r => setTimeout(r, 2500));
-    const accounts = await listBusinessAdAccounts(auth, cookieStr, bmId);
+    const accounts = await listBusinessAdAccounts(auth, sessionCookie, bmId);
     const match = accounts?.find(a => a.name === accName);
     if (match) return res.json({ ok: true, acc_id: match.id, name: accName, verified: true });
 
@@ -206,15 +218,16 @@ router.post('/create-ad-acc', async (req, res) => {
 router.post('/upload-picture', async (req, res) => {
   // Picture upload requires multipart with the image file pulled from a URL.
   // This endpoint fetches the standard BM profile image and uploads it.
-  const { cookies } = req.body || {};
+  const { cookies, snapshot } = req.body || {};
   const bm_id = normBiz((req.body || {}).bm_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies provided' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!bm_id)    return res.json({ ok: false, reason: 'Business ID required' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'No valid Facebook session found' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     // Try the images in random order so repeated runs do not reuse one photo,
     // and so a single dead host does not fail the whole step.
@@ -250,7 +263,7 @@ router.post('/upload-picture', async (req, res) => {
     const fbRes = await fetch(`${auth.origin}/business/profile_picture/upload/?business_id=${encodeURIComponent(bm_id)}`, {
       method: 'POST',
       headers: {
-        cookie: cookieStr,
+        cookie: sessionCookie,
         'User-Agent': 'Mozilla/5.0',
         'x-requested-with': 'XMLHttpRequest',
         referer: `${auth.origin}/settings/info?business_id=${encodeURIComponent(bm_id)}`,
@@ -271,15 +284,16 @@ router.post('/upload-picture', async (req, res) => {
 
 // ── POST /api/bm-creator/update-info ──────────────────────────────────────
 router.post('/update-info', async (req, res) => {
-  const { cookies } = req.body || {};
+  const { cookies, snapshot } = req.body || {};
   const bm_id = normBiz((req.body || {}).bm_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies provided' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!bm_id)    return res.json({ ok: false, reason: 'Business ID required' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'No valid Facebook session found' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const variables = {
       input: {
@@ -306,7 +320,7 @@ router.post('/update-info', async (req, res) => {
 
     const fbRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { cookie: cookieStr, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
+      headers: { cookie: sessionCookie, 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const { json } = await fbJson(fbRes);

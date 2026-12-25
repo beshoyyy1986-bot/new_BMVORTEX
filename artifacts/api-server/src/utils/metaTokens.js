@@ -712,4 +712,96 @@ export async function fetchAndExtract(cookieHeaderOrRaw, url = 'https://www.face
   };
 }
 
+// ─── 11. Session from extension snapshot (BM Capture) — Playwright-free ────
+//
+// The "BM Capture" browser extension runs inside an already-open, already
+// logged-in business.facebook.com tab. It reads fb_dtsg/lsd/user id straight
+// out of that page's own JS context (window.require('DTSGInitialData') etc.)
+// and the session cookies via chrome.cookies, then bundles everything into
+// one JSON object ("snapshot") that the user copies into the web app. This
+// is the ONLY input these routes need: no server-side browser, no cookie
+// paste-and-refetch. A snapshot looks like:
+//
+//   {
+//     v: 1, capturedAt: "...",
+//     token: "EAA...",                    // long-lived Graph API access token
+//     tokenOwner: { id, name },
+//     dtsg: "...", lsd: "...", user: "<numeric id>",
+//     spin_r, spin_b, spin_t,             // Meta's GraphQL "spin" params
+//     cookies: { c_user, xs, datr, ... }  // plain object, name -> value
+//   }
+//
+// sessionFromSnapshot() turns that into the same `auth` shape getSession()
+// returns (dtsg, lsd, accessToken, userId, bizId, cookieHeader, origin,
+// userId), so every route that was written against getSession()'s cookie
+// path works unchanged against a snapshot too.
+export function sessionFromSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') {
+    throw new Error('سنابشوت غير صالح — التقطه من الإضافة تاني');
+  }
+  const { token, dtsg, lsd, user, cookies, spin_r, spin_b, spin_t, tokenOwner } = snapshot;
+
+  if (!dtsg || !user) {
+    throw new Error('السنابشوت ناقص fb_dtsg أو user id — افتح Business Settings خلّيها تحمّل كامل والتقط تاني');
+  }
+  if (!cookies || !cookies.c_user || !cookies.xs) {
+    throw new Error('السنابشوت من غير كوكيز تسجيل دخول صالحة (c_user/xs) — سجّل دخولك في فيسبوك والتقط تاني');
+  }
+
+  const cookieHeader = buildCookieHeader(cookies);
+
+  return {
+    dtsg,
+    lsd: lsd || '',
+    accessToken: token || null,
+    userId: String(user),
+    bizId: null, // deliberately absent from the snapshot — the user picks a business from the resolved list instead
+    cookieHeader,
+    origin: 'https://business.facebook.com',
+    platform: 'facebook',
+    viaBrowser: false,
+    strategy: 'extension_snapshot',
+    tokenOwnerName: tokenOwner?.name || tokenOwner?.id || null,
+    spin_r: spin_r || undefined,
+    spin_b: spin_b || undefined,
+    spin_t: spin_t || undefined,
+  };
+}
+
+// ─── 12. Businesses + ad accounts list, for the snapshot's access token ─────
+//
+// Pure Graph API (same pattern already proven by /api/meta/connect) — no
+// cookies, no business.facebook.com scraping. Used right after a snapshot is
+// resolved so the frontend can fill "pick a business / pick an ad account"
+// dropdowns instead of the user typing an id by hand.
+export async function listBusinessesAndAccounts(accessToken) {
+  if (!accessToken) throw new Error('لا يوجد access token في السنابشوت');
+  const GRAPH = 'https://graph.facebook.com/v21.0';
+  const qs = (extra) => `access_token=${encodeURIComponent(accessToken)}${extra || ''}`;
+
+  const [bizRes, accRes] = await Promise.all([
+    fetch(`${GRAPH}/me/businesses?fields=id,name,verification_status&limit=100&${qs()}`)
+      .then((r) => r.json()).catch(() => null),
+    fetch(`${GRAPH}/me/adaccounts?fields=id,name,account_status,currency,business&limit=200&${qs()}`)
+      .then((r) => r.json()).catch(() => null),
+  ]);
+
+  if (bizRes?.error && accRes?.error) {
+    throw new Error(bizRes.error.message || accRes.error.message || 'توكن غير صالح أو منتهي');
+  }
+
+  const businesses = Array.isArray(bizRes?.data) ? bizRes.data : [];
+  const adAccounts = Array.isArray(accRes?.data)
+    ? accRes.data.map((a) => ({
+        id: String(a.id || '').replace('act_', ''),
+        name: a.name || '',
+        account_status: a.account_status,
+        currency: a.currency,
+        business_id: a.business?.id || null,
+      }))
+    : [];
+
+  return { businesses, adAccounts };
+}
+
 export { captureSessionWithPlaywright, isPlaywrightAvailable };

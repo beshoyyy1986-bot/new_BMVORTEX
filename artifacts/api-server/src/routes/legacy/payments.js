@@ -1,9 +1,11 @@
 /**
  * Payment Tools routes — Remove Cards, Add Funds, Set Primary, Switch Old BM
- * All proxy Facebook GraphQL API calls using cookies supplied by the client.
+ * Proxies Facebook GraphQL API calls using either a BM Capture extension
+ * snapshot (preferred — no server-side browser) or, for back-compat, raw
+ * cookies supplied by the client via getSession() (Playwright-first).
  */
 import express from 'express';
-import { buildCookieHeader, getSession, extractAdAccountId, extractBusinessId } from '../../utils/metaTokens.js';
+import { buildCookieHeader, getSession, extractAdAccountId, extractBusinessId, sessionFromSnapshot } from '../../utils/metaTokens.js';
 
 const router = express.Router();
 
@@ -12,6 +14,16 @@ const cookiesToHeader = (raw) => { try { return buildCookieHeader(raw); } catch 
 // normalize account_id/biz_id inputs — accepts a link, "act_" form, or bare ID
 const normAcc = (v) => (v ? (extractAdAccountId(v) || v) : v);
 const normBiz = (v) => (v ? (extractBusinessId(v) || v) : v);
+
+// Resolve the Facebook session either from a BM Capture extension snapshot
+// (no network call, no Playwright — preferred) or, for back-compat, from raw
+// cookies via getSession() (Playwright-first, needs a real browser on the
+// host). Pass only `snapshot` from the client to stay fully Playwright-free.
+async function resolveAuth(body, cookieStr) {
+  if (body?.snapshot) return sessionFromSnapshot(body.snapshot);
+  if (cookieStr) return getSession(cookieStr);
+  return null;
+}
 
 function extractCards(obj, cards = [], depth = 0) {
   if (depth > 25 || !obj || typeof obj !== 'object') return cards;
@@ -55,15 +67,16 @@ function extractCards(obj, cards = [], depth = 0) {
 
 // ── POST /api/payments/fetch-cards ─────────────────────────────────────────
 router.post('/fetch-cards', async (req, res) => {
-  const { cookies } = req.body || {};
+  const { cookies, snapshot } = req.body || {};
   const account_id = normAcc((req.body || {}).account_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies provided' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!account_id) return res.json({ ok: false, reason: 'account_id مطلوب (رابط أو رقم الحساب الإعلاني)' });
 
   try {
-    const auth = await getSession(cookieStr);
-    if (!auth) return res.json({ ok: false, reason: 'Session غير صالح — تحقق من الكوكيز' });
+    const auth = await resolveAuth(req.body, cookieStr);
+    if (!auth) return res.json({ ok: false, reason: 'Session غير صالح — تحقق من السنابشوت/الكوكيز' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const body = new URLSearchParams({
       fb_api_req_friendly_name: 'BillingHubPaymentSettingsPaymentMethodsListQuery',
@@ -77,7 +90,7 @@ router.post('/fetch-cards', async (req, res) => {
 
     const apiRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookieStr, 'User-Agent': 'Mozilla/5.0' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: sessionCookie, 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const json = await apiRes.json();
@@ -93,16 +106,17 @@ router.post('/fetch-cards', async (req, res) => {
 
 // ── POST /api/payments/remove-card ─────────────────────────────────────────
 router.post('/remove-card', async (req, res) => {
-  const { cookies, card_id } = req.body || {};
+  const { cookies, card_id, snapshot } = req.body || {};
   const account_id = normAcc((req.body || {}).account_id);
   const biz_id      = normBiz((req.body || {}).biz_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!account_id || !card_id) return res.json({ ok: false, reason: 'account_id + card_id مطلوبين' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'Session غير صالح' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const uuid    = crypto.randomUUID();
     const flowId  = `upl_${Math.floor(Date.now() / 1000)}_${uuid}`;
@@ -135,7 +149,7 @@ router.post('/remove-card', async (req, res) => {
 
     const apiRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookieStr, 'User-Agent': 'Mozilla/5.0' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: sessionCookie, 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const json = await apiRes.json();
@@ -149,15 +163,16 @@ router.post('/remove-card', async (req, res) => {
 
 // ── POST /api/payments/add-funds ───────────────────────────────────────────
 router.post('/add-funds', async (req, res) => {
-  const { cookies, card_id, amount } = req.body || {};
+  const { cookies, card_id, amount, snapshot } = req.body || {};
   const account_id = normAcc((req.body || {}).account_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!account_id || !card_id || !amount) return res.json({ ok: false, reason: 'account_id + card_id + amount مطلوبين' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'Session غير صالح' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const vars = {
       input: {
@@ -191,7 +206,7 @@ router.post('/add-funds', async (req, res) => {
 
     const apiRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookieStr, 'User-Agent': 'Mozilla/5.0' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: sessionCookie, 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const json = await apiRes.json();
@@ -208,15 +223,16 @@ router.post('/add-funds', async (req, res) => {
 
 // ── POST /api/payments/set-primary ─────────────────────────────────────────
 router.post('/set-primary', async (req, res) => {
-  const { cookies, card_id } = req.body || {};
+  const { cookies, card_id, snapshot } = req.body || {};
   const account_id = normAcc((req.body || {}).account_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
   if (!account_id || !card_id) return res.json({ ok: false, reason: 'account_id + card_id مطلوبين' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'Session غير صالح' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const uuid   = crypto.randomUUID();
     const flowId = `upl_${Math.floor(Date.now() / 1000)}_${uuid}`;
@@ -249,7 +265,7 @@ router.post('/set-primary', async (req, res) => {
 
     const apiRes = await fetch(`${auth.origin}/api/graphql/`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookieStr, 'User-Agent': 'Mozilla/5.0' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: sessionCookie, 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const json = await apiRes.json();
@@ -263,17 +279,18 @@ router.post('/set-primary', async (req, res) => {
 
 // ── POST /api/payments/switch-old ──────────────────────────────────────────
 router.post('/switch-old', async (req, res) => {
-  const { cookies } = req.body || {};
+  const { cookies, snapshot } = req.body || {};
   const biz_id = normBiz((req.body || {}).biz_id);
-  const cookieStr = cookiesToHeader(cookies);
-  if (!cookieStr) return res.json({ ok: false, reason: 'No cookies' });
+  const cookieStr = snapshot ? null : cookiesToHeader(cookies);
+  if (!snapshot && !cookieStr) return res.json({ ok: false, reason: 'No cookies/snapshot provided' });
 
   try {
-    const auth = await getSession(cookieStr);
+    const auth = await resolveAuth(req.body, cookieStr);
     if (!auth) return res.json({ ok: false, reason: 'Session غير صالح' });
+    const sessionCookie = auth.cookieHeader || cookieStr;
 
     const bmId = biz_id || auth.bizId;
-    if (!bmId) return res.json({ ok: false, reason: 'Business ID مطلوب — أدخله يدوياً' });
+    if (!bmId) return res.json({ ok: false, reason: 'Business ID مطلوب — اختاره من القائمة' });
 
     const body = new URLSearchParams({
       av: auth.userId, __user: auth.userId, __a: '1', __comet_req: '11',
@@ -287,7 +304,7 @@ router.post('/switch-old', async (req, res) => {
 
     const apiRes = await fetch(`${auth.origin}/api/graphql/?_callFlowletID=10709&_triggerFlowletID=10704`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: cookieStr, 'User-Agent': 'Mozilla/5.0' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie: sessionCookie, 'User-Agent': 'Mozilla/5.0' },
       body,
     });
     const json = await apiRes.json();

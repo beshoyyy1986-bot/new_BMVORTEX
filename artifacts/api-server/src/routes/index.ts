@@ -39,6 +39,8 @@ import paymentsRoutes from "./legacy/payments.js";
 import metaCardAdderRoutes from "./legacy/metaCardAdder.js";
 // @ts-ignore
 import extractRoutes from "./legacy/extract.js";
+// @ts-ignore
+import metaSessionRoutes from "./legacy/metaSession.js";
 
 const router: IRouter = Router();
 
@@ -65,5 +67,6 @@ router.use("/payments", paymentsRoutes);
 router.use("/cc-tools", ccToolsRoutes);
 router.use("/meta-card-adder", metaCardAdderRoutes);
 router.use("/extract", extractRoutes);
+router.use("/meta-session", metaSessionRoutes);
 
 export default router;

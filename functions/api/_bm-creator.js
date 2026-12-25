@@ -22,7 +22,7 @@ const PROFILE_IMAGES = [
   "https://i.postimg.cc/mD4gNd4B/Chat-GPT-Image-Jul-31-2026-08-57-07-PM.png",
 ];
 
-function jsonResponse(body, status = 200) {
+export function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
@@ -32,15 +32,15 @@ function jsonResponse(body, status = 200) {
   });
 }
 
-function fail(reason, status = 200, extra = {}) {
+export function fail(reason, status = 200, extra = {}) {
   return jsonResponse({ ok: false, reason: String(reason || "Error"), ...extra }, status);
 }
 
-function errorMessage(error) {
+export function errorMessage(error) {
   return error instanceof Error ? error.message : String(error || "Error");
 }
 
-async function readJsonBody(request) {
+export async function readJsonBody(request) {
   const text = await request.text();
   if (!text.trim()) return {};
   try {
@@ -310,7 +310,7 @@ function extractFromHtml(html) {
   return { fbDtsg, lsd, accessToken, userId, bizId, igUserId, spinR, spinB, spinT };
 }
 
-function extractBusinessId(input) {
+export function extractBusinessId(input) {
   if (input == null) return null;
   if (typeof input === "number") {
     const text = String(input);
@@ -364,7 +364,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
   }
 }
 
-async function getSession(cookieHeader) {
+export async function getSession(cookieHeader) {
   const urls = [
     "https://business.facebook.com/",
     "https://www.facebook.com/",
@@ -431,15 +431,108 @@ async function getSession(cookieHeader) {
   return null;
 }
 
-async function requireAuth(body) {
+// ── Session from BM Capture extension snapshot (Playwright-free) ──────────
+// The extension reads fb_dtsg/lsd/user id + an access token out of an
+// already logged-in business.facebook.com tab and bundles them with the
+// session cookies into one JSON snapshot. This mirrors sessionFromSnapshot()
+// in artifacts/api-server/src/utils/metaTokens.js and returns the same auth
+// shape getSession() returns, so every handler below works unchanged.
+export function sessionFromSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") {
+    throw new Error("سنابشوت غير صالح — التقطه من الإضافة تاني");
+  }
+  const { token, dtsg, lsd, user, cookies, spin_r, spin_b, spin_t, tokenOwner } = snapshot;
+
+  if (!dtsg || !user) {
+    throw new Error("السنابشوت ناقص fb_dtsg أو user id — افتح Business Settings خلّيها تحمّل كامل والتقط تاني");
+  }
+
+  const cookieHeader = buildCookieHeader(cookies);
+  const fromCookie = extractFromCookieStr(cookieHeader);
+  if (!fromCookie.cUser || !fromCookie.xs) {
+    throw new Error("السنابشوت من غير كوكيز تسجيل دخول صالحة (c_user/xs) — سجّل دخولك في فيسبوك والتقط تاني");
+  }
+
+  return {
+    dtsg,
+    lsd: lsd || "",
+    accessToken: token || null,
+    userId: String(user),
+    bizId: null,
+    igUserId: fromCookie.igUserId || null,
+    cookieHeader,
+    origin: "https://business.facebook.com",
+    platform: "facebook",
+    viaBrowser: false,
+    strategy: "extension_snapshot",
+    tokenOwnerName: tokenOwner?.name || tokenOwner?.id || null,
+    spinR: spin_r ? String(spin_r) : "",
+    spin_r: spin_r || undefined,
+    spinB: spin_b || "trunk",
+    spin_b: spin_b || undefined,
+    spinT: spin_t ? String(spin_t) : "",
+    spin_t: spin_t || undefined,
+  };
+}
+
+// Businesses + ad accounts for the snapshot's access token (pure Graph API).
+export async function listBusinessesAndAccounts(accessToken) {
+  if (!accessToken) throw new Error("لا يوجد access token في السنابشوت");
+  const GRAPH = "https://graph.facebook.com/v21.0";
+  const qs = (extra) => `access_token=${encodeURIComponent(accessToken)}${extra || ""}`;
+
+  const [bizRes, accRes] = await Promise.all([
+    fetch(`${GRAPH}/me/businesses?fields=id,name,verification_status&limit=100&${qs()}`)
+      .then((r) => r.json()).catch(() => null),
+    fetch(`${GRAPH}/me/adaccounts?fields=id,name,account_status,currency,business&limit=200&${qs()}`)
+      .then((r) => r.json()).catch(() => null),
+  ]);
+
+  if (bizRes?.error && accRes?.error) {
+    throw new Error(bizRes.error.message || accRes.error.message || "توكن غير صالح أو منتهي");
+  }
+
+  const businesses = Array.isArray(bizRes?.data) ? bizRes.data : [];
+  const adAccounts = Array.isArray(accRes?.data)
+    ? accRes.data.map((a) => ({
+        id: String(a.id || "").replace("act_", ""),
+        name: a.name || "",
+        account_status: a.account_status,
+        currency: a.currency,
+        business_id: a.business?.id || null,
+      }))
+    : [];
+
+  return { businesses, adAccounts };
+}
+
+// Resolve auth from a snapshot (preferred, no network/Playwright) or, for
+// back-compat, from raw cookies via the HTTP-regex getSession().
+export async function resolveAuth(body) {
+  if (body?.snapshot) {
+    try {
+      const auth = sessionFromSnapshot(body.snapshot);
+      return { cookieStr: auth.cookieHeader, auth };
+    } catch (error) {
+      return { error: errorMessage(error) };
+    }
+  }
   const cookieStr = buildCookieHeader(body?.cookies);
-  if (!cookieStr) return { error: "No valid cookies found in the provided input" };
+  if (!cookieStr) return { error: "No cookies/snapshot provided" };
   const auth = await getSession(cookieStr);
   if (!auth?.dtsg) return { error: "No valid Facebook session found" };
   return { cookieStr, auth };
 }
 
-async function fbJson(fbRes) {
+async function requireAuth(body) {
+  const checked = await resolveAuth(body);
+  if (checked.error === "No cookies/snapshot provided") {
+    return { error: "No valid cookies found in the provided input" };
+  }
+  return checked;
+}
+
+export async function fbJson(fbRes) {
   const text = await fbRes.text().catch(() => "");
   if (!text) return { json: null, text };
   const cleaned = text
@@ -583,6 +676,44 @@ function sessionSummary(auth) {
     spinRFound: !!auth.spinR,
     spinTFound: !!auth.spinT,
   };
+}
+
+// POST /api/meta-session/resolve — turns a pasted BM Capture snapshot into
+// the user's businesses + ad accounts so the UI can offer dropdowns.
+export async function handleMetaSessionResolve(request) {
+  try {
+    const body = await readJsonBody(request);
+    const snapshot = body?.snapshot;
+    if (!snapshot) {
+      return fail("لا توجد بيانات من الإضافة — التقط البيانات من BM Capture أولاً");
+    }
+
+    let auth;
+    try {
+      auth = sessionFromSnapshot(snapshot);
+    } catch (error) {
+      return fail(errorMessage(error));
+    }
+
+    if (!auth?.accessToken) {
+      return fail("السنابشوت بدون توكن صالح — افتح Business Settings وسيبها تحمّل، وجرّب تاني");
+    }
+
+    try {
+      const { businesses, adAccounts } = await listBusinessesAndAccounts(auth.accessToken);
+      return jsonResponse({
+        ok: true,
+        userId: auth.userId,
+        userName: auth.tokenOwnerName || null,
+        businesses,
+        adAccounts,
+      });
+    } catch (error) {
+      return fail(errorMessage(error) || "تعذر جلب الحافظات والحسابات");
+    }
+  } catch (error) {
+    return fail(errorMessage(error), error.status || 200);
+  }
 }
 
 export async function handleCreateBm(request) {

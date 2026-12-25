@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import PropTypes from 'prop-types';
+import SnapshotCapture from './SnapshotCapture.jsx';
 
 // ── Color palette (same as CcFromBmModal) ──────────────────────────────────
 const C = {
@@ -93,8 +94,22 @@ async function postBmCreator(path, payload) {
   return data;
 }
 
+// Dropdown of the businesses resolved from the snapshot. Shown instead of a
+// manual Business ID field — the user picks from their own real BMs.
+function BizSelect({ businesses, value, onChange, disabled }) {
+  return (
+    <select value={value} onChange={e => onChange(e.target.value)} style={selectCls} disabled={disabled}>
+      <option value="">— بدون (يُكتشف تلقائياً إن أمكن) —</option>
+      {businesses.map(b => (
+        <option key={b.id} value={b.id}>{b.name || b.id} ({b.id})</option>
+      ))}
+    </select>
+  );
+}
+BizSelect.propTypes = { businesses: PropTypes.array.isRequired, value: PropTypes.string.isRequired, onChange: PropTypes.func.isRequired, disabled: PropTypes.bool };
+
 // ── Sub-tool: CREATE BM ────────────────────────────────────────────────────
-function CreateBmTool({ cookies }) {
+function CreateBmTool({ snapshot }) {
   const [count, setCount]       = useState(5);
   const [timezone, setTimezone] = useState('1');
   const [running, setRunning]   = useState(false);
@@ -109,7 +124,7 @@ function CreateBmTool({ cookies }) {
   }
 
   async function handleRun() {
-    if (!cookies.trim()) return setResult({ type:'error', msg:'أدخل الكوكيز أولاً في الحقل المشترك ↑' });
+    if (!snapshot) return setResult({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
     const n = Math.min(parseInt(count) || 5, 5);
     stopRef.current = false;
     setRunning(true); setProgress(0); setLogs([]); setResult({ type:'info', msg:`⟳ إنشاء ${n} BMs...` });
@@ -120,7 +135,7 @@ function CreateBmTool({ cookies }) {
       const name = pickBmName(i);
       addLog(`⟳ [${i}/${n}] ${name}...`);
       try {
-        const r = await postBmCreator('create-bm', { cookies, timezone_id: timezone, name });
+        const r = await postBmCreator('create-bm', { snapshot, timezone_id: timezone, name });
         if (r.ok) {
           ok++;
           results.push(`✓ ${name} → ID: ${r.bm_id}`);
@@ -194,10 +209,10 @@ function CreateBmTool({ cookies }) {
     </div>
   );
 }
-CreateBmTool.propTypes = { cookies: PropTypes.string };
+CreateBmTool.propTypes = { snapshot: PropTypes.object };
 
 // ── Sub-tool: CREATE AD ACC ────────────────────────────────────────────────
-function CreateAdAccTool({ cookies }) {
+function CreateAdAccTool({ snapshot, businesses }) {
   const [count, setCount]     = useState(3);
   const [currency, setCurrency] = useState('USD');
   const [bmId, setBmId]       = useState('');
@@ -213,7 +228,7 @@ function CreateAdAccTool({ cookies }) {
   }
 
   async function handleRun() {
-    if (!cookies.trim()) return setResult({ type:'error', msg:'أدخل الكوكيز أولاً في الحقل المشترك ↑' });
+    if (!snapshot) return setResult({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
     const n = Math.min(parseInt(count) || 3, 10);
     stopRef.current = false;
     setRunning(true); setProgress(0); setLogs([]); setResult({ type:'info', msg:`⟳ إنشاء ${n} Ad Accounts...` });
@@ -224,7 +239,7 @@ function CreateAdAccTool({ cookies }) {
       const name = randAdAccName();
       addLog(`⟳ [${i}/${n}] ${name}...`);
       try {
-        const r = await postBmCreator('create-ad-acc', { cookies, bm_id: bmId.trim() || undefined, currency, name });
+        const r = await postBmCreator('create-ad-acc', { snapshot, bm_id: bmId || undefined, currency, name });
         if (r.ok) {
           ok++;
           results.push(`✓ ${name} → act_${r.acc_id}`);
@@ -272,8 +287,8 @@ function CreateAdAccTool({ cookies }) {
           </select>
         </div>
         <div style={{ flex:1 }}>
-          <label style={labelCls}>◈ BM ID (يدوي)</label>
-          <input value={bmId} onChange={e => setBmId(e.target.value)} placeholder="auto" style={inputCls} disabled={running} />
+          <label style={labelCls}>◈ الحافظة (BM)</label>
+          <BizSelect businesses={businesses} value={bmId} onChange={setBmId} disabled={running} />
         </div>
       </div>
 
@@ -303,10 +318,10 @@ function CreateAdAccTool({ cookies }) {
     </div>
   );
 }
-CreateAdAccTool.propTypes = { cookies: PropTypes.string };
+CreateAdAccTool.propTypes = { snapshot: PropTypes.object, businesses: PropTypes.array.isRequired };
 
 // ── Sub-tool: ADD INFO BM (inline panel, toggled) ─────────────────────────
-function AddInfoPanel({ cookies, onClose }) {
+function AddInfoPanel({ snapshot, businesses, onClose }) {
   const [bmId, setBmId]       = useState('');
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -319,13 +334,13 @@ function AddInfoPanel({ cookies, onClose }) {
   }
 
   async function handleRun() {
-    if (!cookies.trim()) return setResult({ type:'error', msg:'أدخل الكوكيز أولاً في الحقل المشترك ↑' });
-    if (!bmId.trim()) return setResult({ type:'error', msg:'أدخل Business ID' });
+    if (!snapshot) return setResult({ type:'error', msg:'اتصل أولاً عبر إضافة BM Capture ↑' });
+    if (!bmId) return setResult({ type:'error', msg:'اختر حافظة (Business)' });
     setRunning(true); setProgress(0); setLogs([]);
     setResult({ type:'info', msg:'⟳ Step 1/2: Uploading picture...' });
     addLog('⟳ Uploading profile picture...');
     try {
-      const r1 = await postBmCreator('upload-picture', { cookies, bm_id: bmId.trim() });
+      const r1 = await postBmCreator('upload-picture', { snapshot, bm_id: bmId });
       setProgress(50);
       const picOk = !!r1.ok;
       if (picOk) addLog('✓ Picture uploaded', 'success');
@@ -338,7 +353,7 @@ function AddInfoPanel({ cookies, onClose }) {
       setResult({ type:'info', msg:'⟳ Step 2/2: Updating business details...' });
       addLog('⟳ Updating business data...');
 
-      const r2 = await postBmCreator('update-info', { cookies, bm_id: bmId.trim() });
+      const r2 = await postBmCreator('update-info', { snapshot, bm_id: bmId });
       setProgress(100);
 
       if (r2.ok && r2.verified) {
@@ -383,8 +398,8 @@ function AddInfoPanel({ cookies, onClose }) {
       </div>
 
       <div>
-        <label style={labelCls}>◈ Business ID</label>
-        <input value={bmId} onChange={e => setBmId(e.target.value)} placeholder="يُكتشف تلقائياً" style={inputCls} disabled={running} />
+        <label style={labelCls}>◈ الحافظة (Business)</label>
+        <BizSelect businesses={businesses} value={bmId} onChange={setBmId} disabled={running} />
       </div>
 
       {(running || progress > 0) && <ProgressBar value={progress} />}
@@ -407,19 +422,24 @@ function AddInfoPanel({ cookies, onClose }) {
     </div>
   );
 }
-AddInfoPanel.propTypes = { cookies: PropTypes.string, onClose: PropTypes.func };
+AddInfoPanel.propTypes = { snapshot: PropTypes.object, businesses: PropTypes.array.isRequired, onClose: PropTypes.func };
 
 // ── Main modal ─────────────────────────────────────────────────────────────
 export default function BmCreatorModal({ onClose }) {
-  const [cookies, setCookies]         = useState('');
+  const [snapshot, setSnapshot]       = useState(null);
+  const [businesses, setBusinesses]   = useState([]);
   const [showAddInfo, setShowAddInfo] = useState(false);
+
+  function handleResolved({ snapshot: snap, businesses: biz }) {
+    setSnapshot(snap);
+    setBusinesses(biz);
+  }
 
   return (
     <div style={{ display:'flex', flex:1, minHeight:0, width:'100%', flexDirection:'column', background:C.bg, fontFamily:"'Tajawal','Segoe UI',sans-serif", fontSize:13 }} dir="rtl">
       <style>{`
         @keyframes bmSpin { to { transform: rotate(360deg) } }
         @keyframes bmPulse { 0%,100% { opacity:1 } 50% { opacity:.35 } }
-        .bmc-cookie:focus { border-color: rgba(245,158,11,0.5) !important; }
       `}</style>
 
       {/* ── Header ── */}
@@ -447,23 +467,13 @@ export default function BmCreatorModal({ onClose }) {
       {/* ── Body ── */}
       <div style={{ flex:1, overflowY:'auto', padding:'14px 18px', display:'flex', flexDirection:'column', gap:12 }}>
 
-        {/* ── Shared cookies field ── */}
-        <div style={{ background:C.panel, border:`1px solid rgba(245,158,11,0.25)`, borderRadius:10, padding:'12px' }}>
-          <div style={{ ...sectionTitle, color:C.gold, marginBottom:6 }}><SectionBar />◈ COOKIES — مشترك للأدوات الثلاثة</div>
-          <textarea
-            className="bmc-cookie"
-            value={cookies}
-            onChange={e => setCookies(e.target.value)}
-            rows={2}
-            placeholder='c_user=123; xs=abc  |  JSON array/object  |  Cookie: ...  |  cookies.txt'
-            style={{ ...inputCls, resize:'none', display:'block', lineHeight:1.6 }}
-          />
-        </div>
+        {/* ── Shared connect-via-extension panel ── */}
+        <SnapshotCapture onResolved={handleResolved} label="الاتصال — مشترك للأدوات الثلاثة" />
 
         {/* ── Two tools side-by-side ── */}
         <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
-          <CreateBmTool cookies={cookies} />
-          <CreateAdAccTool cookies={cookies} />
+          <CreateBmTool snapshot={snapshot} />
+          <CreateAdAccTool snapshot={snapshot} businesses={businesses} />
         </div>
 
         {/* ── ADD INFO — centered button / panel ── */}
@@ -487,7 +497,7 @@ export default function BmCreatorModal({ onClose }) {
           </div>
         ) : (
           <div style={{ maxWidth:480, margin:'0 auto', width:'100%' }}>
-            <AddInfoPanel cookies={cookies} onClose={() => setShowAddInfo(false)} />
+            <AddInfoPanel snapshot={snapshot} businesses={businesses} onClose={() => setShowAddInfo(false)} />
           </div>
         )}
 
